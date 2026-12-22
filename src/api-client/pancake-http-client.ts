@@ -90,10 +90,19 @@ export class PancakeHttpClient {
     return parseResponse<void>(response);
   }
 
+  /**
+   * Retry policy: only idempotent GETs are retried on 5xx / network error / timeout.
+   * Mutating requests (POST/PUT/DELETE) are retried ONLY on HTTP 429, where the
+   * server has rejected the request without processing it. Anything else could
+   * duplicate a side effect (e.g. create the order twice).
+   */
   private async executeWithRetry(url: string, init: RequestInit): Promise<Response> {
+    const isGet = (init.method ?? "GET").toUpperCase() === "GET";
     let lastError: Error | undefined;
+    let attempts = 0;
 
     for (let attempt = 0; attempt < this.maxAttempts; attempt++) {
+      attempts++;
       await this.consumeToken();
 
       try {
@@ -102,10 +111,10 @@ export class PancakeHttpClient {
           signal: AbortSignal.timeout(this.fetchTimeoutMs),
         });
 
-        // Retry on 5xx errors or 429 Too Many Requests
-        const shouldRetry =
-          (response.status >= 500 || response.status === 429) &&
-          attempt < this.maxAttempts - 1;
+        const retryableStatus = isGet
+          ? response.status >= 500 || response.status === 429
+          : response.status === 429;
+        const shouldRetry = retryableStatus && attempt < this.maxAttempts - 1;
 
         if (shouldRetry) {
           let delay = RETRY_BASE_MS * Math.pow(2, attempt);
@@ -124,6 +133,12 @@ export class PancakeHttpClient {
           console.error(
             `[PancakeHTTP] ${response.status} on ${redactUrl(url)}, retrying in ${delay}ms (attempt ${attempt + 1}/${this.maxAttempts})`,
           );
+          // Release the discarded response's connection/body before retrying.
+          try {
+            await response.body?.cancel();
+          } catch {
+            // body already consumed/locked — nothing to release
+          }
           await sleep(delay);
           continue;
         }
@@ -131,6 +146,8 @@ export class PancakeHttpClient {
         return response;
       } catch (error) {
         lastError = error instanceof Error ? error : new Error(String(error));
+        // Non-GET: the request may have reached the server; never resend.
+        if (!isGet) break;
         if (attempt < this.maxAttempts - 1) {
           const delay = RETRY_BASE_MS * Math.pow(2, attempt);
           console.error(
@@ -143,7 +160,7 @@ export class PancakeHttpClient {
 
     throw new PancakeApiError(
       "NETWORK_ERROR",
-      `Failed after ${this.maxAttempts} attempts: ${lastError?.message}`,
+      `Failed after ${attempts} attempts: ${lastError?.message}`,
       0,
     );
   }
@@ -171,18 +188,17 @@ export class PancakeHttpClient {
   private refillTokens(): void {
     const now = Date.now();
 
-    const minuteElapsed = now - this.lastMinuteRefill;
-    const minuteToAdd = Math.floor(minuteElapsed / this.minuteRefillRateMs);
+    // Advance the refill clock by whole tokens only, so the fractional remainder is not lost.
+    const minuteToAdd = Math.floor((now - this.lastMinuteRefill) / this.minuteRefillRateMs);
     if (minuteToAdd > 0) {
       this.minuteTokens = Math.min(this.maxMinuteTokens, this.minuteTokens + minuteToAdd);
-      this.lastMinuteRefill = now;
+      this.lastMinuteRefill += minuteToAdd * this.minuteRefillRateMs;
     }
 
-    const hourElapsed = now - this.lastHourRefill;
-    const hourToAdd = Math.floor(hourElapsed / this.hourRefillRateMs);
+    const hourToAdd = Math.floor((now - this.lastHourRefill) / this.hourRefillRateMs);
     if (hourToAdd > 0) {
       this.hourTokens = Math.min(this.maxHourTokens, this.hourTokens + hourToAdd);
-      this.lastHourRefill = now;
+      this.lastHourRefill += hourToAdd * this.hourRefillRateMs;
     }
   }
 }

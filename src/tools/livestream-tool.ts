@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { PancakeHttpClient } from "../api-client/pancake-http-client.js";
 import { formatPaginatedResult } from "../shared/pagination-helpers.js";
-import { PaginationParams } from "../shared/schemas.js";
+import { PaginationParams, ResourceIdSchema } from "../shared/schemas.js";
 
 const ListAction = z.object({
   action: z.literal("list"),
@@ -11,7 +11,7 @@ const ListAction = z.object({
 
 const GetAction = z.object({
   action: z.literal("get"),
-  livestream_id: z.string().describe("Livestream ID"),
+  livestream_id: ResourceIdSchema.describe("Livestream ID"),
 });
 
 const CreateAction = z.object({
@@ -20,11 +20,12 @@ const CreateAction = z.object({
   scheduled_at: z.string().optional().describe("Scheduled start time (ISO datetime)"),
   description: z.string().optional(),
   product_ids: z.array(z.string()).optional().describe("Product UUIDs featured in livestream"),
+  status: z.coerce.number().int().optional().describe("Livestream status"),
 });
 
 const UpdateAction = z.object({
   action: z.literal("update"),
-  livestream_id: z.string().describe("Livestream ID to update"),
+  livestream_id: ResourceIdSchema.describe("Livestream ID to update"),
   name: z.string().optional(),
   scheduled_at: z.string().optional(),
   description: z.string().optional(),
@@ -34,7 +35,7 @@ const UpdateAction = z.object({
 
 const DeleteAction = z.object({
   action: z.literal("delete"),
-  livestream_id: z.string().describe("Livestream ID to delete"),
+  livestream_id: ResourceIdSchema.describe("Livestream ID to delete"),
 });
 
 export const livestreamToolSchema = z.discriminatedUnion("action", [

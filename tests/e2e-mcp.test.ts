@@ -37,7 +37,7 @@ describe("MCP Protocol E2E", () => {
 });
 
 describe("MCP Tools", () => {
-  it("lists all 24 tools", async () => {
+  it("lists all 22 tools", async () => {
     const res = await SELF.fetch(
       "http://localhost/mcp",
       mcpRequest("tools/list"),
@@ -46,15 +46,15 @@ describe("MCP Tools", () => {
     const json = (await res.json()) as {
       result?: { tools: Array<{ name: string }> };
     };
-    expect(json.result?.tools.length).toBe(24);
+    expect(json.result?.tools.length).toBe(22);
 
     const names = json.result?.tools.map((t) => t.name) ?? [];
     expect(names).toContain("manage_orders");
     expect(names).toContain("manage_products");
     expect(names).toContain("get_statistics");
     expect(names).toContain("lookup_address");
-    expect(names).toContain("get_shop_info");
-    expect(names).toContain("manage_webhooks");
+    expect(names).not.toContain("get_shop_info");
+    expect(names).not.toContain("manage_webhooks");
     expect(names).toContain("analytics");
   });
 });

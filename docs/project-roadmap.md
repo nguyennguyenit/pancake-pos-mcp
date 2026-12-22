@@ -2,14 +2,14 @@
 
 **Version:** 0.1.0  
 **Status:** Phases 1-5 Complete (Implementation 100%) + Public-Release Preparation  
-**Last Updated:** 2026-04-29  
+**Last Updated:** 2026-10-08  
 **Next Milestone:** Public Release
 
 ---
 
 ## Executive Summary
 
-Pancake POS MCP implementation is **feature-complete** with all 24 tools deployed across 5 business phases + analytics enhancements. The project has transitioned from active development to testing, documentation refinement, and operational optimization.
+Pancake POS MCP implementation is **feature-complete** with all 22 tools deployed across 5 business phases + analytics enhancements. The project has transitioned from active development to testing, documentation refinement, and operational optimization.
 
 ### Project Status Snapshot
 
@@ -20,7 +20,7 @@ Pancake POS MCP implementation is **feature-complete** with all 24 tools deploye
 | Phase 3: Sales Extensions | Complete | 100% |
 | Phase 4: CRM & Multi-Channel | Complete | 100% |
 | Phase 5: Operations | Complete | 100% |
-| **Total Tools Implemented** | **24/24** | **100%** (including analytics wrapper) |
+| **Total Tools Implemented** | **22/22** | **100%** (including analytics wrapper; `manage_webhooks` + `get_shop_info` removed 2026-10-08) |
 | **Total Resources** | **7/7** | **100%** |
 | Documentation | In Progress | 95% |
 | Unit Testing | Not Started | 0% |
@@ -100,9 +100,9 @@ Pancake POS MCP implementation is **feature-complete** with all 24 tools deploye
 
 **Tools Implemented:**
 - [x] `manage_employees` — Staff management
-- [x] `manage_webhooks` — Event subscription management
-- [x] `get_statistics` — Sales/order/inventory analytics
-- [x] `get_shop_info` — Shop profile management
+- [x] ~~`manage_webhooks`~~ — removed 2026-10-08 (webhooks are configured in the POS UI; no API endpoint)
+- [x] `get_statistics` — Order statistics (`GET orders/statistics`)
+- [x] ~~`get_shop_info`~~ — removed 2026-10-08 (no documented endpoint; GET returned 404)
 - [x] `lookup_address` — Vietnamese address hierarchy
 
 **Resources Implemented:**
@@ -135,7 +135,7 @@ Pancake POS MCP implementation is **feature-complete** with all 24 tools deploye
 
 **Impact:** Orders list calls ~50% smaller; high-volume update workloads drop from 117 calls/h to ~3-5 batch calls/h.
 
-**Backlog:** Compact masks for remaining 10 tools (combos, promotions, vouchers, CRM, ecommerce, livestream, employees, webhooks, statistics, shop-info) deferred to future phase.
+**Backlog:** Compact masks for remaining 8 tools (combos, promotions, vouchers, CRM, ecommerce, livestream, employees, statistics) deferred to future phase.
 
 ---
 
@@ -210,7 +210,7 @@ Pancake POS MCP implementation is **feature-complete** with all 24 tools deploye
 
 ### Completion Criteria
 
-- [x] All 24 tools implemented
+- [x] All 22 tools implemented
 - [x] All 7 resources implemented
 - [x] TypeScript strict mode (0 errors)
 - [x] Rate limiting & retries working
@@ -241,7 +241,7 @@ Pancake POS MCP implementation is **feature-complete** with all 24 tools deploye
 - `src/api-client/request-builder.ts`
 - `src/api-client/response-parser.ts`
 - `src/shared/pagination-helpers.ts`
-- All 23 tool handlers
+- All 22 tool handlers
 
 ### Integration Tests
 
@@ -269,7 +269,7 @@ Pancake POS MCP implementation is **feature-complete** with all 24 tools deploye
 
 | Document | Lines | Last Update | Status |
 |----------|-------|-------------|--------|
-| README.md | 267 | 2026-05-08 | Current (24 tools documented) |
+| README.md | ~300 | 2026-10-08 | Current (22 tools documented) |
 | project-overview-pdr.md | 420 | 2026-04-10 | Current |
 | codebase-summary.md | ~450 | 2026-05-08 | Updated: batch_update + compact masks + replay framework |
 | system-architecture.md | 793 | 2026-05-06 | Current |
@@ -317,23 +317,12 @@ Pancake POS MCP implementation is **feature-complete** with all 24 tools deploye
 
 ### Critical (Must Fix Before Release)
 
-1. **Path Traversal Risk** (severity: medium)
-   - Location: `src/api-client/request-builder.ts`
-   - Issue: Path segments not URL-encoded
-   - Mitigation: Use `z.string().uuid()` for all ID parameters
-   - Fix Priority: High
-
-2. **getRaw() Error Handling** (severity: low)
-   - Location: `src/api-client/pancake-http-client.ts:getRaw()`
-   - Issue: Skips `response.ok` validation
-   - Impact: Only `address-lookup-tool.ts` uses it
-   - Fix Priority: Medium
+None open. Path traversal is resolved: the request builder rejects empty/`.`/`..` segments and tool schemas validate path ids with `ResourceIdSchema`. `getRaw()` no longer exists.
 
 ### Minor (Track for v0.2)
 
-- `promotions-tool.ts`: UpdateAction missing `applicable_product_ids` field
 - Discount values have no bounds checking (allows negative/>100%)
-- `shop-info-tool.ts`: Uses unique `client.post("shop/update")` pattern
+- Customer and combo update rely on upsert-by-id via `POST`, unverified against the live API (guarded by `UPSERT_CREATED_NEW_RECORD`)
 
 ---
 
@@ -382,7 +371,7 @@ Pancake POS MCP implementation is **feature-complete** with all 24 tools deploye
 
 | Metric | Target | Status |
 |--------|--------|--------|
-| Tools Implemented | 24 | ✓ 100% |
+| Tools Implemented | 22 | ✓ 100% |
 | Resources Implemented | 7 | ✓ 100% |
 | TypeScript Compilation | 0 errors | ✓ Pass |
 | Code Standards Compliance | 100% | ✓ Pass |
@@ -407,10 +396,10 @@ Pancake POS MCP implementation is **feature-complete** with all 24 tools deploye
 
 ### Short-Term (This Sprint)
 
-- [ ] Implement compact masks for remaining 10 tools (backlog phase)
+- [ ] Implement compact masks for remaining 8 tools (backlog phase)
 - [ ] Extend replay framework with additional production traces
 - [ ] Run type-checking & full test suite validation
-- [ ] Review code standards compliance across all 24 tools
+- [ ] Review code standards compliance across all 22 tools
 
 ### Medium-Term (Next Sprint)
 

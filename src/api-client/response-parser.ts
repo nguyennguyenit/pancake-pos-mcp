@@ -9,14 +9,7 @@ export async function parseResponse<T>(response: Response): Promise<PancakeRespo
 
   const json = (await response.json()) as Record<string, unknown>;
 
-  if (json.success === false) {
-    const errorInfo = (json.error as Record<string, string>) || {};
-    throw new PancakeApiError(
-      errorInfo.code || "API_ERROR",
-      errorInfo.message || "Unknown API error",
-      response.status,
-    );
-  }
+  if (json.success === false) throw toLogicalError(json, response.status);
 
   return json as unknown as PancakeResponse<T>;
 }
@@ -29,14 +22,7 @@ export async function parsePaginatedResponse<T>(response: Response): Promise<Pan
 
   const json = (await response.json()) as Record<string, unknown>;
 
-  if (json.success === false) {
-    const errorInfo = (json.error as Record<string, string>) || {};
-    throw new PancakeApiError(
-      errorInfo.code || "API_ERROR",
-      errorInfo.message || "Unknown API error",
-      response.status,
-    );
-  }
+  if (json.success === false) throw toLogicalError(json, response.status);
 
   const result: PancakeListResponse<T> = {
     data: (json.data ?? []) as T[],
@@ -78,10 +64,32 @@ async function toApiError(response: Response): Promise<PancakeApiError> {
       403,
     );
   }
+  const text = body || response.statusText;
   return new PancakeApiError(
     mapHttpStatusToCode(response.status),
-    `API error ${response.status}: ${body || response.statusText}`,
+    `API error ${response.status}: ${truncate(text)}`,
     response.status,
+  );
+}
+
+const MAX_ERROR_BODY_CHARS = 500;
+
+function truncate(text: string): string {
+  return text.length > MAX_ERROR_BODY_CHARS ? `${text.slice(0, MAX_ERROR_BODY_CHARS)}… [truncated]` : text;
+}
+
+/**
+ * Build the error for an HTTP 200 + `success:false` body. Pancake uses a nested
+ * `error: {code, message}` in some endpoints and flat `message` / `error_code` in others.
+ */
+function toLogicalError(json: Record<string, unknown>, status: number): PancakeApiError {
+  const nested = json.error && typeof json.error === "object" ? (json.error as Record<string, unknown>) : {};
+  const code = nested.code ?? json.error_code;
+  const message = nested.message ?? json.message;
+  return new PancakeApiError(
+    code !== undefined && code !== null && code !== "" ? String(code) : "API_ERROR",
+    typeof message === "string" && message ? truncate(message) : "Unknown API error",
+    status,
   );
 }
 

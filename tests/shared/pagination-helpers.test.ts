@@ -69,3 +69,32 @@ describe("formatPaginatedResult - aggs preservation", () => {
     expect(consumed.data).toHaveLength(1);
   });
 });
+
+describe("formatPaginatedResult - missing page metadata", () => {
+  test("rows with defaulted 0/0 metadata report total/totalPages as unknown (null)", () => {
+    const response: PancakeListResponse<{ id: number }> = {
+      data: [{ id: 1 }, { id: 2 }, { id: 3 }],
+      success: true,
+      page_number: 1,
+      page_size: 30,
+      total_entries: 0,
+      total_pages: 0,
+    };
+    const r = formatPaginatedResult(response);
+    expect(r.pagination.total).toBeNull();
+    expect(r.pagination.totalPages).toBeNull();
+  });
+
+  test("empty result keeps total 0", () => {
+    const r = formatPaginatedResult({
+      data: [],
+      success: true,
+      page_number: 1,
+      page_size: 30,
+      total_entries: 0,
+      total_pages: 0,
+    } as PancakeListResponse<{ id: number }>);
+    expect(r.pagination.total).toBe(0);
+    expect(r.pagination.totalPages).toBe(0);
+  });
+});

@@ -61,6 +61,34 @@ describe("error mapping", () => {
     expect(err.code).toBe("FORBIDDEN");
     expect(err.message).toContain("no permission");
   });
+
+  test("HTTP 200 success:false with nested error keeps nested code/message", async () => {
+    const err = await parseResponse(
+      makeResponse({ success: false, error: { code: "E_NESTED", message: "nested msg" }, message: "flat" }, 200),
+    ).catch((e) => e);
+    expect(err.code).toBe("E_NESTED");
+    expect(err.message).toBe("nested msg");
+  });
+
+  test("HTTP 200 success:false falls back to flat message/error_code", async () => {
+    for (const parse of [parseResponse, parsePaginatedResponse]) {
+      const err = await parse(makeResponse({ success: false, message: "flat msg", error_code: 42 }, 200)).catch((e) => e);
+      expect(err.code).toBe("42");
+      expect(err.message).toBe("flat msg");
+    }
+  });
+
+  test("HTTP 200 success:false with nothing falls back to defaults", async () => {
+    const err = await parseResponse(makeResponse({ success: false }, 200)).catch((e) => e);
+    expect(err.code).toBe("API_ERROR");
+    expect(err.message).toBe("Unknown API error");
+  });
+
+  test("long upstream error bodies are truncated", async () => {
+    const err = await parseResponse(new Response("x".repeat(5000), { status: 500 })).catch((e) => e);
+    expect(err.code).toBe("SERVER_ERROR");
+    expect(err.message.length).toBeLessThan(600);
+  });
 });
 
 describe("loadConfig credentials", () => {

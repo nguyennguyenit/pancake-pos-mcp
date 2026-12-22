@@ -12,6 +12,14 @@ export const DateRangeParams = z.object({
   endDateTime: z.coerce.number().int().optional().describe("End date as unix timestamp"),
 });
 
+// Resource ID interpolated into a URL path segment. Restricted to a single safe
+// segment so values like "..", "a/b" or "" can never redirect the request to a
+// different Pancake endpoint. Covers UUIDs, numeric ids and alphanumeric codes.
+export const ResourceIdSchema = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z0-9_-]+$/, "Invalid id: only letters, digits, '_' and '-' are allowed");
+
 // Server-side Elasticsearch aggregations attached to list responses.
 // Shape varies per endpoint: orders expose cod/partner_fee/prepaid/shipping_fee
 // (sum metrics) plus status/tag (term buckets). Type kept flexible — callers
@@ -39,12 +47,13 @@ export interface PancakeResponse<T> {
   success: boolean;
 }
 
-// Pagination metadata returned in tool results
+// Pagination metadata returned in tool results. total/totalPages are null when the
+// endpoint returns no paging metadata (unknown, not zero).
 export interface PaginationMeta {
   page: number;
   pageSize: number;
-  total: number;
-  totalPages: number;
+  total: number | null;
+  totalPages: number | null;
 }
 
 // Vietnam address schema — supports both OLD (3-tier, pre-2025-07-01) and NEW

@@ -1,6 +1,7 @@
 import { loadConfig } from "./config.js";
 import { PancakeHttpClient } from "./api-client/pancake-http-client.js";
 import type { PancakeConfig } from "./config.js";
+import { verifyBearerToken } from "./shared/auth.js";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -8,21 +9,6 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Headers":
     "Content-Type, Authorization, Accept, Mcp-Session-Id, Mcp-Protocol-Version",
 } as const;
-
-/**
- * Timing-safe comparison for Bearer tokens.
- * Prevents timing side-channel attacks on token verification.
- */
-async function verifyToken(
-  provided: string,
-  expected: string,
-): Promise<boolean> {
-  const encoder = new TextEncoder();
-  const a = encoder.encode(provided);
-  const b = encoder.encode(expected);
-  if (a.byteLength !== b.byteLength) return false;
-  return crypto.subtle.timingSafeEqual(a, b);
-}
 
 /**
  * Creates a fresh MCP server + transport per request.
@@ -45,23 +31,21 @@ async function createPerRequestMcp(client: PancakeHttpClient) {
   return transport;
 }
 
-// Lazy init: config + client created on first request, cached for reuse
-let cachedConfig: PancakeConfig | undefined;
+// Lazy init: client created on first authenticated request, cached for the isolate's
+// lifetime (API key + shop id are fixed per deployment). Config is re-parsed per request
+// only so the auth token check always reflects the current env.
 let cachedClient: PancakeHttpClient | undefined;
 
-function getClient(
-  env: Record<string, unknown>,
-): { config: PancakeConfig; client: PancakeHttpClient } {
-  if (!cachedConfig || !cachedClient) {
-    cachedConfig = loadConfig(env);
+function getClient(config: PancakeConfig): PancakeHttpClient {
+  if (!cachedClient) {
     // Workers-optimized: 8s timeout, 2 attempts, no rate limiter (stateless per-request)
-    cachedClient = new PancakeHttpClient(cachedConfig, {
+    cachedClient = new PancakeHttpClient(config, {
       fetchTimeoutMs: 8_000,
       maxAttempts: 2,
       enableRateLimiter: false,
     });
   }
-  return { config: cachedConfig, client: cachedClient };
+  return cachedClient;
 }
 
 export default {
@@ -88,22 +72,24 @@ export default {
 
     // MCP endpoint — auth + per-request transport
     if (url.pathname === "/mcp") {
-      const { config, client } = getClient(env);
+      const config = loadConfig(env);
 
-      // Auth enforcement
+      // Auth is mandatory: never serve an unauthenticated MCP endpoint.
       const authToken = config.MCP_AUTH_TOKEN;
-      if (authToken) {
-        const authHeader = req.headers.get("authorization");
-        const token = authHeader?.startsWith("Bearer ")
-          ? authHeader.slice(7)
-          : "";
-        if (!token || !(await verifyToken(token, authToken))) {
-          return new Response(JSON.stringify({ error: "Unauthorized" }), {
-            status: 401,
-            headers: { "Content-Type": "application/json", ...CORS_HEADERS },
-          });
-        }
+      if (!authToken) {
+        return new Response(JSON.stringify({ error: "MCP_AUTH_TOKEN not configured" }), {
+          status: 500,
+          headers: { "Content-Type": "application/json", ...CORS_HEADERS },
+        });
       }
+      if (!(await verifyBearerToken(req.headers.get("authorization"), authToken))) {
+        return new Response(JSON.stringify({ error: "Unauthorized" }), {
+          status: 401,
+          headers: { "Content-Type": "application/json", ...CORS_HEADERS },
+        });
+      }
+
+      const client = getClient(config);
 
       // Create fresh MCP server + transport per request (C1 fix)
       const transport = await createPerRequestMcp(client);

@@ -1,4 +1,6 @@
 import type { PancakeHttpClient } from "../api-client/pancake-http-client.js";
+import { PancakeApiError } from "../shared/error-handler.js";
+import { ORDER_SORT_VALUES, type OrderSortValue } from "../shared/sort-options.js";
 
 /**
  * Static reference data for Pancake POS, exposed as MCP Resources.
@@ -34,30 +36,36 @@ export const ORDER_SOURCES = [
   { code: -10, name: "Khác (Other)" },
 ];
 
-export const SORT_OPTIONS = [
-  { value: "inserted_at_desc", description: "Created date descending" },
-  { value: "inserted_at_asc", description: "Created date ascending" },
-  { value: "last_updated_order_desc", description: "Last updated descending" },
-  { value: "last_updated_order_asc", description: "Last updated ascending" },
-  { value: "last_update_status_at_desc", description: "Status update descending" },
-  { value: "last_update_status_at_asc", description: "Status update ascending" },
-  { value: "order_valuation_desc", description: "Order value descending" },
-  { value: "order_valuation_asc", description: "Order value ascending" },
-  { value: "product_quantity_desc", description: "Product quantity descending" },
-  { value: "product_quantity_asc", description: "Product quantity ascending" },
-  { value: "product_name_desc", description: "Product name descending" },
-  { value: "product_name_asc", description: "Product name ascending" },
-  { value: "sub_status_sort_desc", description: "Delivery delay descending" },
-  { value: "sub_status_sort_asc", description: "Delivery delay ascending" },
-  { value: "first_undeliverable_at_desc", description: "Undeliverable date descending" },
-  { value: "first_undeliverable_at_asc", description: "Undeliverable date ascending" },
-  { value: "customer_sort_desc", description: "Customer name descending" },
-  { value: "customer_sort_asc", description: "Customer name ascending" },
-  { value: "estimate_delivery_date_desc", description: "Estimated delivery descending" },
-  { value: "estimate_delivery_date_asc", description: "Estimated delivery ascending" },
-  { value: "order_source_desc", description: "Order source descending" },
-  { value: "order_source_asc", description: "Order source ascending" },
-];
+const SORT_DESCRIPTIONS: Record<OrderSortValue, string> = {
+  inserted_at_desc: "Created date descending",
+  inserted_at_asc: "Created date ascending",
+  last_updated_order_desc: "Last updated descending",
+  last_updated_order_asc: "Last updated ascending",
+  last_update_status_at_desc: "Status update descending",
+  last_update_status_at_asc: "Status update ascending",
+  order_valuation_desc: "Order value descending",
+  order_valuation_asc: "Order value ascending",
+  product_quantity_desc: "Product quantity descending",
+  product_quantity_asc: "Product quantity ascending",
+  product_name_desc: "Product name descending",
+  product_name_asc: "Product name ascending",
+  sub_status_sort_desc: "Delivery delay descending",
+  sub_status_sort_asc: "Delivery delay ascending",
+  first_undeliverable_at_desc: "Undeliverable date descending",
+  first_undeliverable_at_asc: "Undeliverable date ascending",
+  customer_sort_desc: "Customer name descending",
+  customer_sort_asc: "Customer name ascending",
+  estimate_delivery_date_desc: "Estimated delivery descending",
+  estimate_delivery_date_asc: "Estimated delivery ascending",
+  order_source_desc: "Order source descending",
+  order_source_asc: "Order source ascending",
+};
+
+// Single source of truth for allowed values: ORDER_SORT_VALUES.
+export const SORT_OPTIONS = ORDER_SORT_VALUES.map((value) => ({
+  value,
+  description: SORT_DESCRIPTIONS[value],
+}));
 
 export const WEBHOOK_EVENTS = [
   { event: "order.created", description: "New order created" },
@@ -83,17 +91,20 @@ export const RATE_LIMITS = {
   note: "Limits apply per api_key. Exceeding returns HTTP 429.",
 };
 
-// Dynamic resource: shipping partners (fetched from API and cached)
+// Dynamic resource: shipping partners (fetched from API and cached on success only)
 let cachedPartners: unknown[] | null = null;
 
+/**
+ * Fetch shipping partners. Errors propagate to the MCP resource handler (surfaced as a
+ * resource read error) instead of being masked as an empty list; only valid arrays are cached.
+ */
 export async function getShippingPartners(client: PancakeHttpClient): Promise<unknown[]> {
   if (cachedPartners) return cachedPartners;
 
-  try {
-    const result = await client.get<unknown[]>("/partners");
-    cachedPartners = Array.isArray(result.data) ? result.data : [];
-    return cachedPartners;
-  } catch {
-    return [];
+  const result = await client.get<unknown[]>("/partners");
+  if (!Array.isArray(result.data)) {
+    throw new PancakeApiError("API_ERROR", "Unexpected shipping partners response: data is not an array", 502);
   }
+  cachedPartners = result.data;
+  return cachedPartners;
 }

@@ -1,7 +1,8 @@
 import { z } from "zod";
 import type { PancakeHttpClient } from "../api-client/pancake-http-client.js";
 import { formatPaginatedResult } from "../shared/pagination-helpers.js";
-import { PaginationParams } from "../shared/schemas.js";
+import { PaginationParams, ResourceIdSchema, VietnamAddressSchema } from "../shared/schemas.js";
+import { assertUpsertKeptId } from "../shared/upsert-guard.js";
 
 const ListAction = z.object({
   action: z.literal("list"),
@@ -12,11 +13,29 @@ const ListAction = z.object({
 
 const GetAction = z.object({
   action: z.literal("get"),
-  customer_id: z.string().describe("Customer UUID"),
+  customer_id: ResourceIdSchema.describe("Customer UUID"),
 });
 
-const CreateAction = z.object({
-  action: z.literal("create"),
+// Customer address: OLD format (province_id+district_id+commune_id) or NEW format
+// (new_province_id+new_commune_id, post-2025-07-01). A new address needs one complete
+// set; an existing address (`id` set) may update contact fields only.
+const CustomerAddressSchema = VietnamAddressSchema.extend({
+  id: ResourceIdSchema.optional().describe("Existing address UUID (when updating)"),
+  address: z.string(),
+  full_name: z.string(),
+  phone_number: z.string(),
+}).refine(
+  (a) =>
+    !!a.id ||
+    !!(a.province_id && a.district_id && a.commune_id) ||
+    !!(a.new_province_id && a.new_commune_id),
+  {
+    message:
+      "New address needs a complete location: OLD (province_id + district_id + commune_id) or NEW (new_province_id + new_commune_id). Resolve IDs via lookup_address.",
+  },
+);
+
+const CustomerFields = {
   name: z.string().describe("Customer full name"),
   phone_numbers: z.array(z.string()).min(1).describe("Phone numbers"),
   emails: z.array(z.string()).optional(),
@@ -25,53 +44,48 @@ const CreateAction = z.object({
   reward_point: z.coerce.number().optional().describe("Reward points to set"),
   tags: z.array(z.string()).optional(),
   is_block: z.boolean().optional().describe("Block this customer"),
-  level_id: z.string().optional().describe("Customer level UUID"),
-  shop_customer_addresses: z.array(z.object({
-    country_code: z.coerce.number().optional(),
-    province_id: z.string(),
-    district_id: z.string(),
-    commune_id: z.string().optional(),
-    address: z.string(),
-    full_name: z.string(),
-    phone_number: z.string(),
-  })).optional().describe("Customer addresses"),
+  level_id: ResourceIdSchema.optional().describe("Customer level UUID"),
+  shop_customer_addresses: z.array(CustomerAddressSchema).optional().describe("Customer addresses"),
+};
+
+const CreateAction = z.object({
+  action: z.literal("create"),
+  ...CustomerFields,
 });
 
-const UpdateAction = z.object({
+// Docs §3.3: create AND update share POST /customers (body wrapped in `customer`);
+// the existing customer is identified by `customer.id`.
+const UpdateAction = z.object(CustomerFields).partial().extend({
   action: z.literal("update"),
-  customer_id: z.string().describe("Customer UUID to update"),
-  name: z.string().optional(),
-  phone_numbers: z.array(z.string()).optional(),
-  emails: z.array(z.string()).optional(),
-  gender: z.enum(["male", "female", "other"]).optional(),
-  date_of_birth: z.string().optional(),
-  reward_point: z.coerce.number().optional(),
-  tags: z.array(z.string()).optional(),
-  is_block: z.boolean().optional(),
-  level_id: z.string().optional(),
-});
-
-const DeleteAction = z.object({
-  action: z.literal("delete"),
-  customer_id: z.string().describe("Customer UUID to delete"),
+  customer_id: ResourceIdSchema.describe("Customer UUID to update"),
 });
 
 const RewardHistoryAction = z.object({
   action: z.literal("reward_history"),
-  customer_id: z.string().describe("Customer UUID"),
+  customer_id: ResourceIdSchema.describe("Customer UUID"),
 });
 
+// Docs §3.5: POST customer-notes targets a conversation (conversation_id + page_id);
+// there is no customer_id field in the body.
 const AddNoteAction = z.object({
   action: z.literal("add_note"),
-  customer_id: z.string().optional().describe("Customer UUID (optional if using conversation_id)"),
-  conversation_id: z.string().optional().describe("Conversation ID for CRM note"),
-  page_id: z.string().optional().describe("Page ID for CRM note"),
+  conversation_id: z.string().min(1).describe("Conversation ID the note is attached to"),
+  page_id: z.string().min(1).describe("Page ID of the conversation"),
   message: z.string().describe("Note message"),
-  order_id: z.coerce.number().int().optional().describe("Related order ID"),
-  images: z.array(z.object({
-    url: z.string(),
-    name: z.string().optional(),
-  })).optional().describe("Image attachments"),
+  order_id: z.coerce.number().int().positive().optional().describe("Related order ID"),
+  images: z
+    .array(
+      z.object({
+        url: z.string(),
+        name: z.string().optional(),
+        preview_url: z.string().optional(),
+        image_data: z
+          .object({ height: z.coerce.number(), width: z.coerce.number() })
+          .optional(),
+      }),
+    )
+    .optional()
+    .describe("Image attachments"),
 });
 
 export const customersToolSchema = z.discriminatedUnion("action", [
@@ -79,7 +93,6 @@ export const customersToolSchema = z.discriminatedUnion("action", [
   GetAction,
   CreateAction,
   UpdateAction,
-  DeleteAction,
   RewardHistoryAction,
   AddNoteAction,
 ]);
@@ -104,12 +117,9 @@ export async function handleCustomersTool(args: CustomersToolInput, client: Panc
     }
     case "update": {
       const { action, customer_id, ...body } = args;
-      const result = await client.put(`customers/${customer_id}`, { customer: body });
+      const result = await client.post("customers", { customer: { id: customer_id, ...body } });
+      assertUpsertKeptId("customer", customer_id, result.data);
       return result.data;
-    }
-    case "delete": {
-      await client.delete(`customers/${args.customer_id}`);
-      return { success: true, message: `Customer ${args.customer_id} deleted` };
     }
     case "reward_history": {
       const result = await client.get(`customers/${args.customer_id}/reward-point-history`);

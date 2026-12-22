@@ -220,3 +220,14 @@ describe("buildRequestUrl — geo is a global prefix (no shop scope)", () => {
     expect(url).not.toContain("/shops/");
   });
 });
+
+describe("handleAddressLookupTool — non-array data guard (L6)", () => {
+  it("throws a clear UNEXPECTED_RESPONSE error instead of TypeError", async () => {
+    const client = {
+      get: vi.fn().mockResolvedValue({ data: { message: "oops" }, success: true }),
+    } as unknown as PancakeHttpClient;
+    await expect(
+      handleAddressLookupTool(addressLookupToolSchema.parse({ action: "provinces" }), client),
+    ).rejects.toMatchObject({ code: "UNEXPECTED_RESPONSE" });
+  });
+});

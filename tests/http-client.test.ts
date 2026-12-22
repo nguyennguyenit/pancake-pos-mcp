@@ -168,3 +168,110 @@ describe("Rate limiter control", () => {
     expect(elapsed).toBeLessThan(200); // No rate limit wait
   });
 });
+
+describe("PancakeHttpClient retry safety", () => {
+  let originalFetch: typeof globalThis.fetch;
+  const config = {
+    PANCAKE_POS_API_KEY: "test",
+    PANCAKE_POS_SHOP_ID: "test",
+    PANCAKE_POS_BASE_URL: "https://api.test.com",
+    PORT: 3000,
+  };
+  const ok = () => new Response(JSON.stringify({ data: { id: 1 }, success: true }), { status: 200 });
+
+  beforeEach(() => {
+    originalFetch = globalThis.fetch;
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("does not retry POST on HTTP 500", async () => {
+    const mockFetch = vi.fn().mockResolvedValue(new Response("boom", { status: 500 }));
+    globalThis.fetch = mockFetch as unknown as typeof globalThis.fetch;
+    const client = new PancakeHttpClient(config, { enableRateLimiter: false });
+
+    await expect(client.post("/orders", { a: 1 })).rejects.toMatchObject({ code: "SERVER_ERROR" });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry PUT/DELETE on thrown fetch errors", async () => {
+    const mockFetch = vi.fn().mockRejectedValue(new Error("ECONNRESET"));
+    globalThis.fetch = mockFetch as unknown as typeof globalThis.fetch;
+    const client = new PancakeHttpClient(config, { enableRateLimiter: false });
+
+    await expect(client.post("/orders", {})).rejects.toMatchObject({ code: "NETWORK_ERROR" });
+    await expect(client.put("/orders/1", {})).rejects.toMatchObject({ code: "NETWORK_ERROR" });
+    await expect(client.delete("/orders/1")).rejects.toMatchObject({ code: "NETWORK_ERROR" });
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("retries POST on HTTP 429 and cancels the discarded body", async () => {
+    const discarded = new Response("slow down", { status: 429, headers: { "retry-after": "0.001" } });
+    const cancel = vi.spyOn(discarded.body as ReadableStream, "cancel");
+    const mockFetch = vi.fn().mockResolvedValueOnce(discarded).mockResolvedValueOnce(ok());
+    globalThis.fetch = mockFetch as unknown as typeof globalThis.fetch;
+    const client = new PancakeHttpClient(config, { enableRateLimiter: false });
+
+    const pending = client.post("/orders", { a: 1 });
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(pending).resolves.toMatchObject({ data: { id: 1 } });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(cancel).toHaveBeenCalled();
+  });
+
+  it("still retries GET on HTTP 500", async () => {
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("boom", { status: 500 }))
+      .mockResolvedValueOnce(ok());
+    globalThis.fetch = mockFetch as unknown as typeof globalThis.fetch;
+    const client = new PancakeHttpClient(config, { enableRateLimiter: false });
+
+    const pending = client.get("/orders/1");
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(pending).resolves.toMatchObject({ data: { id: 1 } });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("still retries GET on thrown fetch error", async () => {
+    const mockFetch = vi.fn().mockRejectedValueOnce(new Error("ECONNRESET")).mockResolvedValueOnce(ok());
+    globalThis.fetch = mockFetch as unknown as typeof globalThis.fetch;
+    const client = new PancakeHttpClient(config, { enableRateLimiter: false });
+
+    const pending = client.get("/orders/1");
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(pending).resolves.toMatchObject({ data: { id: 1 } });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("PancakeHttpClient rate limiter refill", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("keeps the fractional remainder when refilling", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const client = new PancakeHttpClient(
+      { PANCAKE_POS_API_KEY: "k", PANCAKE_POS_SHOP_ID: "s", PANCAKE_POS_BASE_URL: "https://api.test.com", PORT: 3000 },
+      { enableRateLimiter: true },
+    );
+    const internals = client as unknown as {
+      minuteTokens: number;
+      lastMinuteRefill: number;
+      refillTokens(): void;
+    };
+    internals.minuteTokens = 0;
+    vi.setSystemTime(100); // 1 token (60ms) + 40ms remainder
+    internals.refillTokens();
+    expect(internals.minuteTokens).toBe(1);
+    expect(internals.lastMinuteRefill).toBe(60);
+    vi.setSystemTime(120); // remainder carried: exactly one more token
+    internals.refillTokens();
+    expect(internals.minuteTokens).toBe(2);
+  });
+});

@@ -613,7 +613,7 @@ describe("handleOrdersTool — delete (display_id resolver + status pre-check)",
       get: vi.fn().mockResolvedValue({ data: { id: 109502, status: 0 }, success: true }),
       delete: vi.fn().mockResolvedValue({ success: true }),
     });
-    const parsed = ordersToolSchema.parse({ action: "delete", order_id: 521 });
+    const parsed = ordersToolSchema.parse({ action: "delete", order_id: 521, id_kind: "display_id" });
     const result = await handleOrdersTool(parsed, client);
 
     expect(client.getList).toHaveBeenCalledWith(
@@ -654,7 +654,7 @@ describe("handleOrdersTool — delete (display_id resolver + status pre-check)",
       getList: vi.fn().mockResolvedValue(makeListResponse([])),
       delete: deleteMock,
     });
-    const parsed = ordersToolSchema.parse({ action: "delete", order_id: 999 });
+    const parsed = ordersToolSchema.parse({ action: "delete", order_id: 999, id_kind: "display_id" });
     const out = await captureToolError(() => handleOrdersTool(parsed, client));
     expect(out.code).toBe("NOT_FOUND_DISPLAY_ID");
     expect(deleteMock).not.toHaveBeenCalled();
@@ -671,7 +671,7 @@ describe("handleOrdersTool — delete (display_id resolver + status pre-check)",
       ),
       delete: deleteMock,
     });
-    const parsed = ordersToolSchema.parse({ action: "delete", order_id: 521 });
+    const parsed = ordersToolSchema.parse({ action: "delete", order_id: 521, id_kind: "display_id" });
     const out = await captureToolError(() => handleOrdersTool(parsed, client));
     expect(out.code).toBe("AMBIGUOUS_DISPLAY_ID");
     expect(deleteMock).not.toHaveBeenCalled();
@@ -686,7 +686,7 @@ describe("handleOrdersTool — delete (display_id resolver + status pre-check)",
       get: vi.fn().mockResolvedValue({ data: { id: 109502, status: 1 }, success: true }),
       delete: deleteMock,
     });
-    const parsed = ordersToolSchema.parse({ action: "delete", order_id: 521 });
+    const parsed = ordersToolSchema.parse({ action: "delete", order_id: 521, id_kind: "display_id" });
     const out = await captureToolError(() => handleOrdersTool(parsed, client));
     expect(out.code).toBe("NOT_DRAFT");
     expect(out.message).toMatch(/update/);
@@ -702,7 +702,7 @@ describe("handleOrdersTool — delete (display_id resolver + status pre-check)",
       get: vi.fn().mockResolvedValue({ data: { id: 109502 }, success: true }),
       delete: deleteMock,
     });
-    const parsed = ordersToolSchema.parse({ action: "delete", order_id: 521 });
+    const parsed = ordersToolSchema.parse({ action: "delete", order_id: 521, id_kind: "display_id" });
     const out = await captureToolError(() => handleOrdersTool(parsed, client));
     expect(out.code).toBe("STATUS_UNKNOWN");
     expect(deleteMock).not.toHaveBeenCalled();
@@ -728,7 +728,7 @@ describe("handleOrdersTool — delete (display_id resolver + status pre-check)",
       get: vi.fn().mockResolvedValue({ data: { id: 109502, status: 0 }, success: true }),
       delete: vi.fn().mockResolvedValue({ success: true }),
     });
-    const parsed = ordersToolSchema.parse({ action: "delete", order_id: 521 });
+    const parsed = ordersToolSchema.parse({ action: "delete", order_id: 521, id_kind: "display_id" });
     const result = await handleOrdersTool(parsed, client);
     expect(getList).toHaveBeenCalledTimes(3);
     expect(getList).toHaveBeenNthCalledWith(
@@ -755,7 +755,7 @@ describe("handleOrdersTool — delete (display_id resolver + status pre-check)",
       .mockResolvedValue(fullPage);
     const deleteMock = vi.fn();
     const client = mockClient({ getList, delete: deleteMock });
-    const parsed = ordersToolSchema.parse({ action: "delete", order_id: 521 });
+    const parsed = ordersToolSchema.parse({ action: "delete", order_id: 521, id_kind: "display_id" });
     const out = await captureToolError(() => handleOrdersTool(parsed, client));
     expect(out.code).toBe("NOT_FOUND_DISPLAY_ID");
     expect(out.message).toMatch(/scanned 1000/);
@@ -768,7 +768,7 @@ describe("handleOrdersTool — delete (display_id resolver + status pre-check)",
     const getList = vi.fn();
     const deleteMock = vi.fn();
     const client = mockClient({ getList, delete: deleteMock });
-    const parsed = ordersToolSchema.parse({ action: "delete", order_id: 5_000_000 });
+    const parsed = ordersToolSchema.parse({ action: "delete", order_id: 5_000_000, id_kind: "display_id" });
     const out = await captureToolError(() => handleOrdersTool(parsed, client));
     expect(out.code).toBe("LIKELY_INTERNAL_ID");
     expect(out.message).toMatch(/id_kind/);
@@ -787,6 +787,7 @@ describe("handleOrdersTool — delete fixture replay", () => {
     const parsed = ordersToolSchema.parse({
       action: "delete",
       order_id: successFixture.input.display_id,
+      id_kind: successFixture.input.id_kind,
     });
     const result = await handleOrdersTool(parsed, client);
     expect(result).toEqual({
@@ -805,6 +806,7 @@ describe("handleOrdersTool — delete fixture replay", () => {
     const parsed = ordersToolSchema.parse({
       action: "delete",
       order_id: notFoundFixture.input.display_id,
+      id_kind: notFoundFixture.input.id_kind,
     });
     const out = await captureToolError(() => handleOrdersTool(parsed, client));
     expect(out.code).toBe("NOT_FOUND_DISPLAY_ID");
@@ -818,6 +820,7 @@ describe("handleOrdersTool — delete fixture replay", () => {
     const parsed = ordersToolSchema.parse({
       action: "delete",
       order_id: ambiguousFixture.input.display_id,
+      id_kind: ambiguousFixture.input.id_kind,
     });
     const out = await captureToolError(() => handleOrdersTool(parsed, client));
     expect(out.code).toBe("AMBIGUOUS_DISPLAY_ID");
@@ -836,6 +839,7 @@ describe("handleOrdersTool — delete fixture replay", () => {
     const parsed = ordersToolSchema.parse({
       action: "delete",
       order_id: notDraftFixture.input.display_id,
+      id_kind: notDraftFixture.input.id_kind,
     });
     const out = await captureToolError(() => handleOrdersTool(parsed, client));
     expect(out.code).toBe("NOT_DRAFT");
@@ -852,8 +856,230 @@ describe("handleOrdersTool — delete fixture replay", () => {
     const parsed = ordersToolSchema.parse({
       action: "delete",
       order_id: upstream404Fixture.input.display_id,
+      id_kind: upstream404Fixture.input.id_kind,
     });
     const out = await captureToolError(() => handleOrdersTool(parsed, client));
     expect(out.code).toBe("ORDER_NOT_FOUND");
+  });
+});
+
+describe("ordersToolSchema — id validation (L3, H)", () => {
+  it("delete requires id_kind (no default)", () => {
+    const r = ordersToolSchema.safeParse({ action: "delete", order_id: 521 });
+    expect(r.success).toBe(false);
+  });
+
+  it("delete with id_kind:'id' rejects non-numeric ids; display_id accepts 'A483'", () => {
+    expect(ordersToolSchema.safeParse({ action: "delete", order_id: "abc", id_kind: "id" }).success).toBe(false);
+    expect(ordersToolSchema.safeParse({ action: "delete", order_id: "A483", id_kind: "display_id" }).success).toBe(true);
+    expect(ordersToolSchema.safeParse({ action: "delete", order_id: "12/3", id_kind: "display_id" }).success).toBe(false);
+    expect(ordersToolSchema.safeParse({ action: "delete", order_id: "109502", id_kind: "id" }).success).toBe(true);
+  });
+
+  it.each(["get", "update", "print", "ship"] as const)("%s rejects non-numeric / empty order_id", (action) => {
+    const extra = action === "ship" ? { partner_id: 5 } : {};
+    for (const bad of ["abc", "", "../x"]) {
+      expect(ordersToolSchema.safeParse({ action, order_id: bad, ...extra }).success).toBe(false);
+    }
+  });
+
+  it("batch_update rejects non-numeric order_id; call_later rejects non-numeric order_ids", () => {
+    expect(
+      ordersToolSchema.safeParse({ action: "batch_update", updates: [{ order_id: "abc", note: "x" }] }).success,
+    ).toBe(false);
+    const cl = {
+      action: "call_later",
+      needs_call_at: "2024-08-29T05:50:31.700Z",
+      phone_number: "0900000000",
+      notice_created: "n",
+      need_notify_users: [],
+    };
+    expect(ordersToolSchema.safeParse({ ...cl, order_ids: ["12a"] }).success).toBe(false);
+    expect(ordersToolSchema.safeParse({ ...cl, order_ids: ["106703"] }).success).toBe(true);
+  });
+});
+
+describe("resolveOrderDisplayId (M4/M5)", () => {
+  it("requests only resolver fields in list calls", async () => {
+    const getList = vi.fn().mockResolvedValue(makeListResponse([{ id: 7, system_id: 521, status: 0 }]));
+    const client = mockClient({
+      getList,
+      get: vi.fn().mockResolvedValue({ data: { id: 7, status: 0 }, success: true }),
+    });
+    const parsed = ordersToolSchema.parse({ action: "delete", order_id: 521, id_kind: "display_id" });
+    await handleOrdersTool(parsed, client);
+    expect(getList).toHaveBeenCalledWith(
+      "orders",
+      expect.objectContaining({ fields: ["id", "system_id", "display_id", "status"] }),
+    );
+  });
+
+  it("matches 'A483' on display_id even when system_id is present", async () => {
+    const client = mockClient({
+      getList: vi.fn().mockResolvedValue(
+        makeListResponse([
+          { id: 11, system_id: 900, display_id: "A483", status: 0 },
+          { id: 12, system_id: 901, display_id: "A484", status: 0 },
+        ]),
+      ),
+      get: vi.fn().mockResolvedValue({ data: { id: 11, status: 0 }, success: true }),
+    });
+    const parsed = ordersToolSchema.parse({ action: "delete", order_id: "A483", id_kind: "display_id" });
+    await handleOrdersTool(parsed, client);
+    expect(client.delete).toHaveBeenCalledWith("orders/11");
+  });
+
+  it("matches on system_id when display_id differs", async () => {
+    const client = mockClient({
+      getList: vi.fn().mockResolvedValue(
+        makeListResponse([{ id: 21, system_id: 521, display_id: "B1", status: 0 }]),
+      ),
+      get: vi.fn().mockResolvedValue({ data: { id: 21, status: 0 }, success: true }),
+    });
+    const parsed = ordersToolSchema.parse({ action: "delete", order_id: 521, id_kind: "display_id" });
+    await handleOrdersTool(parsed, client);
+    expect(client.delete).toHaveBeenCalledWith("orders/21");
+  });
+
+  it("ambiguity across display_id/system_id columns still errors", async () => {
+    const client = mockClient({
+      getList: vi.fn().mockResolvedValue(
+        makeListResponse([
+          { id: 31, system_id: 521, display_id: null, status: 0 },
+          { id: 32, system_id: 900, display_id: "521", status: 0 },
+        ]),
+      ),
+    });
+    const parsed = ordersToolSchema.parse({ action: "delete", order_id: 521, id_kind: "display_id" });
+    const out = await captureToolError(() => handleOrdersTool(parsed, client));
+    expect(out.code).toBe("AMBIGUOUS_DISPLAY_ID");
+  });
+});
+
+describe("update — items pre-check and drop warnings (L1/L2)", () => {
+  it("refuses item change when fetched order has no status (STATUS_UNKNOWN)", async () => {
+    const put = vi.fn();
+    const client = mockClient({
+      get: vi.fn().mockResolvedValue({ data: { id: 5 }, success: true }),
+      put,
+    });
+    const parsed = ordersToolSchema.parse({
+      action: "update",
+      order_id: 5,
+      items: [{ quantity: 1, variation_id: "v", product_id: "p" }],
+    });
+    const out = await captureToolError(() => handleOrdersTool(parsed, client));
+    expect(out.code).toBe("STATUS_UNKNOWN");
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it("numerically-equal '1000' vs 1000 is not reported as dropped", async () => {
+    const client = mockClient({
+      put: vi.fn().mockResolvedValue({ data: { id: 5 }, success: true }),
+      get: vi.fn().mockResolvedValue({ data: { id: 5, surcharge: "1000" }, success: true }),
+    });
+    const parsed = ordersToolSchema.parse({ action: "update", order_id: 5, surcharge: 1000 });
+    const out = (await handleOrdersTool(parsed, client)) as Record<string, unknown>;
+    expect(out.warnings).toBeUndefined();
+  });
+
+  it("no shipping_fee warning when shipping_address is sent too (fee recalculated)", async () => {
+    const client = mockClient({
+      put: vi.fn().mockResolvedValue({ data: { id: 5 }, success: true }),
+      get: vi.fn().mockResolvedValue({ data: { id: 5, shipping_fee: 30000 }, success: true }),
+    });
+    const parsed = ordersToolSchema.parse({
+      action: "update",
+      order_id: 5,
+      shipping_fee: 99000,
+      shipping_address: { province_id: "1", district_id: "2", commune_id: "3" },
+    });
+    const out = (await handleOrdersTool(parsed, client)) as Record<string, unknown>;
+    expect(out.warnings).toBeUndefined();
+  });
+});
+
+describe("response projection leaks (H) and batch concurrency (L5)", () => {
+  const leaky = { id: 1, status: 0, editor_id: "secret-uuid", creator_id: "secret-uuid", p_utm_source: "x" };
+
+  it("batch_update results are compact by default, raw with verbosity=full", async () => {
+    const client = mockClient({ put: vi.fn().mockResolvedValue({ data: leaky, success: true }) });
+    const compact = (await handleOrdersTool(
+      ordersToolSchema.parse({ action: "batch_update", updates: [{ order_id: 1, note: "a" }] }),
+      client,
+    )) as { results: Array<{ data: Record<string, unknown> }> };
+    expect(compact.results[0]!.data).not.toHaveProperty("editor_id");
+    expect(compact.results[0]!.data).toHaveProperty("id", 1);
+    const full = (await handleOrdersTool(
+      ordersToolSchema.parse({
+        action: "batch_update",
+        verbosity: "full",
+        updates: [{ order_id: 1, note: "a" }],
+      }),
+      client,
+    )) as { results: Array<{ data: Record<string, unknown> }> };
+    expect(full.results[0]!.data).toHaveProperty("editor_id");
+  });
+
+  it("ship and call_later strip api_key fields but keep their own payload", async () => {
+    const shipped = { ...leaky, partner: { extend_code: "GHN123" } };
+    const client = mockClient({
+      post: vi
+        .fn()
+        .mockResolvedValueOnce({ data: shipped, success: true })
+        .mockResolvedValue({ data: leaky, success: true }),
+    });
+    const ship = (await handleOrdersTool(
+      ordersToolSchema.parse({ action: "ship", order_id: 1, partner_id: 5 }),
+      client,
+    )) as Record<string, unknown>;
+    expect(ship).not.toHaveProperty("editor_id");
+    expect(ship).not.toHaveProperty("creator_id");
+    expect(ship).toMatchObject({ partner: { extend_code: "GHN123" } });
+    const later = (await handleOrdersTool(
+      ordersToolSchema.parse({
+        action: "call_later",
+        order_ids: ["1"],
+        needs_call_at: "2024-08-29T05:50:31.700Z",
+        phone_number: "0900000000",
+        notice_created: "n",
+        need_notify_users: [],
+      }),
+      client,
+    )) as Record<string, unknown>;
+    expect(later).not.toHaveProperty("editor_id");
+    expect(later).not.toHaveProperty("creator_id");
+    expect(later).toMatchObject({ id: 1, status: 0, p_utm_source: "x" });
+  });
+
+  it("print fails with explicit PRINT_UNSUPPORTED (docs §11: binary PDF) and makes no request", async () => {
+    const get = vi.fn();
+    const client = mockClient({ get });
+    const out = await captureToolError(() =>
+      handleOrdersTool(ordersToolSchema.parse({ action: "print", order_id: 1 }), client),
+    );
+    expect(out.code).toBe("PRINT_UNSUPPORTED");
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it("batch_update runs at most 5 requests concurrently", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const put = vi.fn().mockImplementation(async () => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight--;
+      return { data: { id: 1 }, success: true };
+    });
+    const client = mockClient({ put });
+    const updates = Array.from({ length: 23 }, (_, i) => ({ order_id: i + 1, note: "n" }));
+    const out = (await handleOrdersTool(
+      ordersToolSchema.parse({ action: "batch_update", updates }),
+      client,
+    )) as { succeeded: number };
+    expect(out.succeeded).toBe(23);
+    expect(put).toHaveBeenCalledTimes(23);
+    expect(peak).toBeLessThanOrEqual(5);
   });
 });

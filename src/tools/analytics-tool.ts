@@ -69,11 +69,16 @@ export async function handleAnalyticsTool(
 ) {
   switch (args.action) {
     case "top_orders": {
+      // The sorted-on metric must be visible in the result, else the ranking is unverifiable.
+      const fields = [...(args.fields ?? DEFAULT_TOP_ORDER_FIELDS)];
+      if (args.metric === "total_quantity" && !fields.includes("total_quantity")) {
+        fields.push("total_quantity");
+      }
       const result = await client.getList<OrderListItem>("orders", {
         option_sort: METRIC_TO_SORT[args.metric],
         page_number: 1,
         page_size: args.limit,
-        fields: args.fields ?? DEFAULT_TOP_ORDER_FIELDS,
+        fields,
         startDateTime: args.startDateTime,
         endDateTime: args.endDateTime,
         filter_status: args.filter_status,

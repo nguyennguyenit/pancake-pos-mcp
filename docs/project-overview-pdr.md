@@ -62,9 +62,7 @@ Provide 24 domain-specific MCP tools that wrap Pancake POS endpoints, allowing A
 
 ### Phase 5: Operations & Business Intelligence
 - **Employee Management:** Staff profiles, roles, and warehouse assignments
-- **Webhook Management:** Event subscriptions and integration points
-- **Business Analytics:** Sales, orders, and inventory analytics with grouping options
-- **Shop Profile:** Store information, configuration, and branding
+- **Business Analytics:** Order statistics (`GET orders/statistics`, grouped by date/status/source) plus the `analytics` wrapper (top orders, revenue summary)
 - **Address Lookup:** Vietnamese address hierarchy (provinces → districts → communes)
 
 ---
@@ -74,14 +72,14 @@ Provide 24 domain-specific MCP tools that wrap Pancake POS endpoints, allowing A
 ### 4.1 Functional Requirements
 
 #### MCP Tools (FR-1)
-- Implement 24 tools covering all 5 business phases + analytics
+- Implement 22 tools covering all 5 business phases + analytics (`manage_webhooks` and `get_shop_info` were removed 2026-10-08: Pancake documents no API endpoint for them)
 - Each tool must validate inputs with Zod schemas
 - All tools must handle pagination, filtering, and sorting where applicable
 - Error responses must include code, message, and HTTP status
 
 #### API Client (FR-2)
 - Support rate limiting: 1000 requests/minute, 10000 requests/hour
-- Implement exponential backoff retries: 3 attempts (1s, 2s, 4s delays)
+- Implement exponential backoff retries: 3 attempts (1s, 2s, 4s delays); GET retries 5xx/429/network/timeout, POST/PUT/DELETE retry only on 429 (never duplicate a side effect)
 - Request timeout: 30 seconds
 - Support all HTTP methods: GET, POST, PUT, DELETE
 
@@ -89,7 +87,7 @@ Provide 24 domain-specific MCP tools that wrap Pancake POS endpoints, allowing A
 - Accept Pancake API key from environment variable `PANCAKE_POS_API_KEY`
 - Accept Pancake Shop ID from environment variable `PANCAKE_POS_SHOP_ID`
 - Inject shop ID into API paths automatically
-- Support optional Bearer token authentication for HTTP transport
+- Require Bearer token authentication (`MCP_AUTH_TOKEN`) for HTTP and Workers transports; the server refuses to serve `/mcp` without it
 
 #### Transport Options (FR-4)
 - Stdio transport: Default for Claude Desktop integration
@@ -117,7 +115,7 @@ Provide 24 domain-specific MCP tools that wrap Pancake POS endpoints, allowing A
 
 #### Security (NFR-3)
 - Environment variables for all secrets (API key, shop ID, auth token)
-- Optional Bearer token authentication for HTTP transport
+- Mandatory Bearer token authentication for HTTP/Workers transports (timing-safe comparison)
 - No credentials logged in error messages or debug output
 - HTTPS recommended for production HTTP deployments
 
@@ -144,7 +142,7 @@ User (Claude Desktop / Remote Client)
     MCP Protocol
          ↓
     MCP Server (src/server.ts)
-    - Tool Registry (24 tools)
+    - Tool Registry (22 tools)
     - Resource Registry (7 resources)
          ↓
     Tool Handlers (src/tools/)
@@ -214,7 +212,7 @@ All errors transform to structured format:
 
 | Metric | Target | Current |
 |--------|--------|---------|
-| Tools Implemented | 24 | 24 (100%) |
+| Tools Implemented | 22 | 22 (100%) |
 | Phases Complete | 5 | 5 (100%) |
 | Tool Test Coverage | 80%+ | TBD |
 | Documentation Coverage | 100% | 95% |
@@ -238,7 +236,7 @@ All errors transform to structured format:
 
 ## 9. Acceptance Criteria
 
-- [x] All 24 tools implemented and functional
+- [x] All 22 tools implemented and functional
 - [x] 5 phases complete with proper organization
 - [x] Type-safe implementation (0 TypeScript errors)
 - [x] Rate limiting and retries working

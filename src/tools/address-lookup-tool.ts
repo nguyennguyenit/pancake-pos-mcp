@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { PancakeHttpClient } from "../api-client/pancake-http-client.js";
 import { project } from "../shared/response-projection.js";
 import { ADDRESS_LOOKUP_MASK } from "../shared/compact-masks.js";
+import { PancakeApiError } from "../shared/error-handler.js";
 
 const VerbositySchema = z
   .enum(["compact", "full"])
@@ -65,8 +66,16 @@ export async function handleAddressLookupTool(
   args: AddressLookupToolInput,
   client: PancakeHttpClient,
 ) {
-  const projectArr = (arr: unknown[], verbosity: "compact" | "full" | undefined) =>
-    arr.map((item) => project(item, ADDRESS_LOOKUP_MASK, verbosity));
+  const projectArr = (data: unknown, verbosity: "compact" | "full" | undefined) => {
+    if (!Array.isArray(data)) {
+      throw new PancakeApiError(
+        "UNEXPECTED_RESPONSE",
+        `lookup_address: expected an array in response data but got ${data === null ? "null" : typeof data}.`,
+        502,
+      );
+    }
+    return data.map((item) => project(item, ADDRESS_LOOKUP_MASK, verbosity));
+  };
 
   switch (args.action) {
     case "provinces": {

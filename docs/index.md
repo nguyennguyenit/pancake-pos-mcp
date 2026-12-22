@@ -2,9 +2,9 @@
 
 **Research Date:** 2026-04-09  
 **Implementation Status:** COMPLETE (Phases 1-6 + Display ID Resolver)  
-**Last Updated:** 2026-05-12  
+**Last Updated:** 2026-10-08  
 **Total Documents:** 9 comprehensive artifacts  
-**Tool Implementation:** 24 MCP tools across 5 business phases + analytics  
+**Tool Implementation:** 22 MCP tools across 5 business phases + analytics  
 **Research Coverage:** 137+ endpoints across 27 feature groups
 
 ---
@@ -17,13 +17,13 @@
 1. **[`codebase-summary.md`](./codebase-summary.md)** (8 KB)
    - Complete overview of all 35+ source files
    - Architecture decisions explained
-   - Key metrics (24 tools, 7 resources, rate limiting, retries)
+   - Key metrics (22 tools, 7 resources, rate limiting, retries)
    - Data flow patterns
    - Deployment & runtime characteristics
 
 2. **[`system-architecture.md`](./system-architecture.md)** (12 KB)
    - High-level system diagram
-   - Tool architecture (all 24 tools explained)
+   - Tool architecture (all 22 tools explained)
    - HTTP client design (rate limiter, exponential backoff)
    - Resource architecture (7 static/dynamic resources)
    - Complete order creation data flow example
@@ -149,13 +149,13 @@ Webhooks
 
 ## Implementation Complete (Phases 1-6 + Display ID Resolver)
 
-**Status:** ✓ All 24 tools implemented and deployed  
-**Last Updated:** 2026-05-12
+**Status:** ✓ All 22 tools implemented and deployed (`manage_webhooks` and `get_shop_info` removed 2026-10-08: no documented API endpoint)  
+**Last Updated:** 2026-10-08
 
 ### Phase 1: Core POS ✓
-- [x] Orders (CRUD + print/ship/call_later + batch_update + delete with display_id resolver)
+- [x] Orders (CRUD + ship/call_later + batch_update + delete with display_id resolver; `print` returns PRINT_UNSUPPORTED)
 - [x] Products (CRUD + variations)
-- [x] Customers (CRUD + reward points)
+- [x] Customers (list/get/create/update + reward points + notes; no delete endpoint)
 - [x] Inventory Reports (filtered by warehouse/category/supplier)
 
 ### Phase 2: Supply Chain ✓
@@ -178,9 +178,9 @@ Webhooks
 
 ### Phase 5: Operations & BI ✓
 - [x] Employees (staff management)
-- [x] Webhooks (event subscription)
-- [x] Analytics (sales, orders, inventory)
-- [x] Shop Info (profile)
+- [x] ~~Webhooks (event subscription)~~ — removed 2026-10-08 (webhooks are UI-configured; no API)
+- [x] Statistics (`GET orders/statistics`) + Analytics wrapper (top orders, revenue summary)
+- [x] ~~Shop Info (profile)~~ — removed 2026-10-08 (no documented endpoint)
 - [x] Address Lookup (Vietnamese geo hierarchy)
 
 ### Phase 6: Response Projection & Validation ✓

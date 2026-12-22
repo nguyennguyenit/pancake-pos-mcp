@@ -6,7 +6,8 @@
     "redactions": []
   },
   "input": {
-    "display_id": 999
+    "display_id": 999,
+    "id_kind": "display_id"
   },
   "list": {
     "data": [],

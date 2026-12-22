@@ -1,7 +1,7 @@
 # Pancake POS MCP - Deployment Guide
 
 **Version:** 0.1.0  
-**Last Updated:** 2026-05-12  
+**Last Updated:** 2026-10-08
 **Audience:** DevOps engineers, system administrators, developers
 
 ---
@@ -60,6 +60,14 @@ PANCAKE_POS_API_KEY=your_api_key_here
 PANCAKE_POS_SHOP_ID=your_shop_id_here
 ```
 
+### Transport Auth (HTTP / Workers)
+
+```bash
+# Bearer token — REQUIRED for --http and Cloudflare Workers (unused by stdio).
+# --http exits at startup if unset/empty; Workers /mcp returns 500 until set.
+MCP_AUTH_TOKEN=your_secret_token_here
+```
+
 ### Optional Variables
 
 ```bash
@@ -68,9 +76,6 @@ PANCAKE_POS_BASE_URL=https://pos.pages.fm/api/v1
 
 # HTTP server port (default: 3000, only for --http mode)
 PORT=3000
-
-# Bearer token for HTTP authentication (recommended for production)
-MCP_AUTH_TOKEN=your_secret_token_here
 ```
 
 ### Getting Credentials
@@ -170,23 +175,16 @@ bun run src/index.ts --http
 | Endpoint | Auth Required | Purpose |
 |----------|---|---------|
 | `GET /health` | No | Health check (returns 200) |
-| `POST /mcp` | Yes* | MCP protocol endpoint |
+| `POST /mcp` | Yes | MCP protocol endpoint |
 
-*Auth required if `MCP_AUTH_TOKEN` is set (recommended)
+`MCP_AUTH_TOKEN` is mandatory in HTTP mode: without it the server logs `ERROR: MCP_AUTH_TOKEN is required for --http mode` and exits. A missing or wrong `Authorization: Bearer` header returns 401.
 
 **Client Usage (curl):**
 
 ```bash
-# With authentication (recommended)
 curl -X POST \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer your_secret_token" \
-  -d '{"jsonrpc":"2.0",...}' \
-  http://localhost:3000/mcp
-
-# Without authentication (development only)
-curl -X POST \
-  -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0",...}' \
   http://localhost:3000/mcp
 ```
@@ -269,7 +267,7 @@ Pancake POS API
 
 1. Install Bun on server
 2. Copy project to server
-3. Configure .env (important: set MCP_AUTH_TOKEN)
+3. Configure .env (required for `--http`: set MCP_AUTH_TOKEN)
 4. Start server: `bun run src/index.ts --http`
 5. Ensure firewall allows port 3000 (or configured PORT)
 6. Clients connect with Bearer token
@@ -473,7 +471,7 @@ wrangler secret put PANCAKE_POS_API_KEY
 wrangler secret put PANCAKE_POS_SHOP_ID
 # Paste your shop ID and press Ctrl+D
 
-# Optional: set MCP auth token
+# Required: MCP auth token (/mcp returns 500 "MCP_AUTH_TOKEN not configured" until set)
 wrangler secret put MCP_AUTH_TOKEN
 # Paste your bearer token
 ```
@@ -496,16 +494,10 @@ curl https://pancake-pos-mcp.your-subdomain.workers.dev/health
 **Usage:**
 
 ```bash
-# With auth token (if MCP_AUTH_TOKEN is set)
+# Bearer token is required (401 if missing or wrong)
 curl -X POST \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer your_token" \
-  -d '{"jsonrpc":"2.0","method":"tools/list",...}' \
-  https://pancake-pos-mcp.your-subdomain.workers.dev/mcp
-
-# Without auth token (development only)
-curl -X POST \
-  -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","method":"tools/list",...}' \
   https://pancake-pos-mcp.your-subdomain.workers.dev/mcp
 ```
@@ -586,7 +578,7 @@ wrangler secret list
 ```
 
 **Issue:** "Worker timeout" on slow Pancake API calls
-- Use `POST /statistics` or large paginated lists sparingly
+- Use `get_statistics` (GET `orders/statistics`) with narrow date ranges, and large paginated lists, sparingly
 - Consider pre-caching on Bun server instead
 
 **Issue:** "CORS error" from client
@@ -872,5 +864,5 @@ Include:
 
 **Document Purpose:** Enable seamless deployment of Pancake POS MCP across development, staging, and production environments.
 
-**Last Updated:** 2026-04-11  
+**Last Updated:** 2026-10-08
 **Maintainer:** DevOps & Platform Engineering

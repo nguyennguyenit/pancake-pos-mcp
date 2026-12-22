@@ -12,6 +12,7 @@ const SyncAction = z.object({
 const ListProductsAction = z.object({
   action: z.literal("list_products"),
   channel: z.enum(["shopee", "lazada", "tiktok"]).optional().describe("Filter by ecommerce channel"),
+  shop_channel_id: z.string().optional().describe("Filter by channel shop ID"),
   search: z.string().optional(),
   ...PaginationParams.shape,
 });

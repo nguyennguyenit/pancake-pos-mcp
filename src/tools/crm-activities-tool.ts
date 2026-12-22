@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { PancakeHttpClient } from "../api-client/pancake-http-client.js";
 import { formatPaginatedResult } from "../shared/pagination-helpers.js";
-import { PaginationParams } from "../shared/schemas.js";
+import { PaginationParams, ResourceIdSchema } from "../shared/schemas.js";
 
 const ListAction = z.object({
   action: z.literal("list"),
@@ -13,7 +13,7 @@ const ListAction = z.object({
 
 const GetAction = z.object({
   action: z.literal("get"),
-  activity_id: z.string().describe("CRM activity ID"),
+  activity_id: ResourceIdSchema.describe("CRM activity ID"),
 });
 
 const CreateAction = z.object({
@@ -25,11 +25,12 @@ const CreateAction = z.object({
   description: z.string().optional(),
   scheduled_at: z.string().optional().describe("Scheduled time (ISO datetime)"),
   duration_minutes: z.coerce.number().int().optional().describe("Duration in minutes"),
+  is_completed: z.boolean().optional(),
 });
 
 const UpdateAction = z.object({
   action: z.literal("update"),
-  activity_id: z.string().describe("CRM activity ID to update"),
+  activity_id: ResourceIdSchema.describe("CRM activity ID to update"),
   title: z.string().optional(),
   description: z.string().optional(),
   scheduled_at: z.string().optional(),
@@ -39,7 +40,7 @@ const UpdateAction = z.object({
 
 const DeleteAction = z.object({
   action: z.literal("delete"),
-  activity_id: z.string().describe("CRM activity ID to delete"),
+  activity_id: ResourceIdSchema.describe("CRM activity ID to delete"),
 });
 
 export const crmActivitiesToolSchema = z.discriminatedUnion("action", [

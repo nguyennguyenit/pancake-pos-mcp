@@ -24,6 +24,10 @@ export const ORDER_SORT_VALUES = [
   "first_undeliverable_at_asc",
   "customer_sort_desc",
   "customer_sort_asc",
+  "estimate_delivery_date_desc",
+  "estimate_delivery_date_asc",
+  "order_source_desc",
+  "order_source_asc",
 ] as const;
 
 export type OrderSortValue = (typeof ORDER_SORT_VALUES)[number];

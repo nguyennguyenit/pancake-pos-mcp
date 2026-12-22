@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { PancakeHttpClient } from "../api-client/pancake-http-client.js";
 import { formatPaginatedResult } from "../shared/pagination-helpers.js";
-import { PaginationParams } from "../shared/schemas.js";
+import { PaginationParams, ResourceIdSchema } from "../shared/schemas.js";
 
 const ListAction = z.object({
   action: z.literal("list"),
@@ -11,7 +11,7 @@ const ListAction = z.object({
 
 const GetAction = z.object({
   action: z.literal("get"),
-  voucher_id: z.string().describe("Voucher ID"),
+  voucher_id: ResourceIdSchema.describe("Voucher ID"),
 });
 
 const CreateAction = z.object({
@@ -29,7 +29,8 @@ const CreateAction = z.object({
 
 const UpdateAction = z.object({
   action: z.literal("update"),
-  voucher_id: z.string().describe("Voucher ID to update"),
+  voucher_id: ResourceIdSchema.describe("Voucher ID to update"),
+  code: z.string().optional().describe("Voucher code"),
   name: z.string().optional(),
   discount_type: z.enum(["percent", "amount"]).optional(),
   discount_value: z.coerce.number().optional(),
@@ -42,7 +43,7 @@ const UpdateAction = z.object({
 
 const DeleteAction = z.object({
   action: z.literal("delete"),
-  voucher_id: z.string().describe("Voucher ID to delete"),
+  voucher_id: ResourceIdSchema.describe("Voucher ID to delete"),
 });
 
 export const vouchersToolSchema = z.discriminatedUnion("action", [

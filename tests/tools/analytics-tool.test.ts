@@ -84,6 +84,33 @@ describe("top_orders handler", () => {
     );
   });
 
+  test("metric=total_quantity includes total_quantity in returned fields (default and override)", async () => {
+    const client = mockClient({
+      data: [],
+      success: true,
+      page_number: 1,
+      page_size: 5,
+      total_entries: 0,
+      total_pages: 0,
+    });
+    await handleAnalyticsTool({ action: "top_orders", metric: "total_quantity", limit: 5 }, client);
+    expect((client.getList.mock.calls[0]![1] as Record<string, unknown>).fields).toEqual([
+      "id",
+      "total_price",
+      "inserted_at",
+      "bill_full_name",
+      "total_quantity",
+    ]);
+    await handleAnalyticsTool(
+      { action: "top_orders", metric: "total_quantity", limit: 5, fields: ["id"] },
+      client,
+    );
+    expect((client.getList.mock.calls[1]![1] as Record<string, unknown>).fields).toEqual([
+      "id",
+      "total_quantity",
+    ]);
+  });
+
   test("default fields applied when not given (no items_length — not a Pancake field)", async () => {
     const client = mockClient({
       data: [],

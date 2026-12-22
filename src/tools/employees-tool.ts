@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { PancakeHttpClient } from "../api-client/pancake-http-client.js";
 import { formatPaginatedResult } from "../shared/pagination-helpers.js";
-import { PaginationParams } from "../shared/schemas.js";
+import { PaginationParams, ResourceIdSchema } from "../shared/schemas.js";
 
 const ListAction = z.object({
   action: z.literal("list"),
@@ -11,7 +11,7 @@ const ListAction = z.object({
 
 const GetAction = z.object({
   action: z.literal("get"),
-  employee_id: z.string().describe("Employee ID"),
+  employee_id: ResourceIdSchema.describe("Employee ID"),
 });
 
 const CreateAction = z.object({
@@ -21,11 +21,12 @@ const CreateAction = z.object({
   email: z.string().optional(),
   role: z.string().optional().describe("Employee role/position"),
   warehouse_ids: z.array(z.string()).optional().describe("Assigned warehouse UUIDs"),
+  is_active: z.boolean().optional(),
 });
 
 const UpdateAction = z.object({
   action: z.literal("update"),
-  employee_id: z.string().describe("Employee ID to update"),
+  employee_id: ResourceIdSchema.describe("Employee ID to update"),
   name: z.string().optional(),
   phone_number: z.string().optional(),
   email: z.string().optional(),
@@ -36,7 +37,7 @@ const UpdateAction = z.object({
 
 const DeleteAction = z.object({
   action: z.literal("delete"),
-  employee_id: z.string().describe("Employee ID to delete"),
+  employee_id: ResourceIdSchema.describe("Employee ID to delete"),
 });
 
 export const employeesToolSchema = z.discriminatedUnion("action", [

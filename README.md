@@ -1,6 +1,6 @@
 # Pancake POS MCP
 
-Model Context Protocol (MCP) server wrapping the Pancake POS REST API, enabling AI assistants like Claude to manage Vietnamese e-commerce POS operations with 24 specialized tools and 7 reference resources.
+Model Context Protocol (MCP) server wrapping the Pancake POS REST API, enabling AI assistants like Claude to manage Vietnamese e-commerce POS operations with 22 specialized tools and 7 reference resources.
 
 ## Overview
 
@@ -11,7 +11,7 @@ Pancake POS MCP exposes the Pancake POS API (https://pos.pages.fm/api/v1) as Mod
 - **Sales:** Returns, Exchanges, Combos, Promotions, Vouchers
 - **CRM:** Contacts, Deals, Activities
 - **Multi-Channel:** eCommerce (Shopee/Lazada/TikTok), Livestream Commerce
-- **Operations:** Employees, Webhooks, Analytics, Shop Info, Address Lookup
+- **Operations:** Employees, Statistics, Analytics, Address Lookup
 
 ## Prerequisites
 
@@ -70,13 +70,18 @@ Required (set in Quick Start):
 | `PANCAKE_POS_API_KEY` | Pancake POS API token |
 | `PANCAKE_POS_SHOP_ID` | Numeric shop ID |
 
+Required for HTTP (`--http`) and Cloudflare Workers transports (not used by stdio):
+
+| Variable | Purpose |
+|---|---|
+| `MCP_AUTH_TOKEN` | Bearer token clients must send. `--http` refuses to start without it; Workers `/mcp` returns 500 until it is set. Empty/whitespace counts as unset. |
+
 Optional:
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `PANCAKE_POS_BASE_URL` | `https://pos.pages.fm/api/v1` | Override API endpoint |
 | `PORT` | `3000` | HTTP transport port |
-| `MCP_AUTH_TOKEN` | _(none)_ | Bearer token for HTTP/Workers auth |
 
 ## Usage
 
@@ -103,9 +108,9 @@ Enable Streamable HTTP transport:
 bun run src/index.ts --http
 ```
 
-Server starts at `http://localhost:3000/mcp`. Health check: `http://localhost:3000/health`
+Server starts at `http://localhost:3000/mcp`. Health check (unauthenticated): `http://localhost:3000/health`
 
-With authentication (recommended for production):
+`MCP_AUTH_TOKEN` is required — the process exits at startup if it is unset:
 
 ```bash
 # .env
@@ -160,15 +165,15 @@ Workers URL: `https://pancake-pos-mcp.<your-subdomain>.workers.dev/mcp`
 
 ## Available Tools
 
-24 tools, grouped by business domain.
+22 tools, grouped by business domain.
 
 ### Core POS
 
 | Tool | Description |
 |------|-------------|
-| `manage_orders` | Create, read, update, delete, print, ship, manage status; `batch_update` patches up to 50 orders/call |
+| `manage_orders` | Create, read, update, delete, ship, manage status; `batch_update` patches up to 50 orders/call. `print` returns `PRINT_UNSUPPORTED` (Pancake serves a binary PDF) |
 | `manage_products` | Product catalog with variations and pricing |
-| `manage_customers` | Customer CRUD, reward points, transaction history |
+| `manage_customers` | Customer list/get/create/update, reward points, notes (no delete — no documented endpoint) |
 | `manage_inventory` | Inventory reports filtered by warehouse, category, supplier |
 
 ### Supply Chain & Warehousing
@@ -205,10 +210,8 @@ Workers URL: `https://pancake-pos-mcp.<your-subdomain>.workers.dev/mcp`
 | Tool | Description |
 |------|-------------|
 | `manage_employees` | Staff management and warehouse assignments |
-| `manage_webhooks` | Event subscription and webhook configuration |
-| `get_statistics` | Inventory, sales, orders with grouping |
+| `get_statistics` | Order statistics for a required `start_date`/`end_date` range, grouped by date, status or source |
 | `analytics` | Top orders + revenue summary via server-side ES aggregations (no pagination loops) |
-| `get_shop_info` | Shop profile information and settings |
 | `lookup_address` | Vietnamese address hierarchy via `/geo/*` (OLD 3-tier + NEW 2-tier post-2025-07-01) |
 
 ## Available Resources
@@ -227,14 +230,15 @@ Static reference resources (no authentication required):
 
 ## Architecture
 
-- **API Client:** Token-bucket rate limiting (1000/min, 10000/hour), exponential backoff retries (3 attempts; Workers: 2)
-- **Tools:** 24 MCP tools organized by business domain
+- **API Client:** Token-bucket rate limiting (1000/min, 10000/hour), exponential backoff retries (3 attempts; Workers: 2). GET retries on 5xx/429/network/timeout; POST/PUT/DELETE retry only on 429 so side effects are never duplicated
+- **Tools:** 22 MCP tools organized by business domain
 - **Schema Validation:** Zod with discriminated unions, `z.coerce.number()` for stringified numbers from LLM clients
-- **Transport:** Stdio (default) + Streamable HTTP + Cloudflare Workers with optional Bearer token auth
+- **Transport:** Stdio (default) + Streamable HTTP + Cloudflare Workers; HTTP/Workers require Bearer token auth (`MCP_AUTH_TOKEN`)
 - **Error Handling:** Structured error responses with code and message
 - **Compact responses:** `verbosity: "compact"` (default) trims payloads 60–85% on orders, products, warehouses, lookup_address; `"full"` for debugging
 - **Bulk ops:** `manage_orders` `batch_update` action patches up to 50 orders per call
-- **Display ID resolver:** `manage_orders action=delete` defaults to interpreting `order_id` as `display_id` (small per-shop number like 521 or 'A483') via a two-stage search+scan resolver; set `id_kind="id"` to pass internal Pancake id directly. Returns structured error codes: `LIKELY_INTERNAL_ID`, `NOT_FOUND_DISPLAY_ID`, `AMBIGUOUS_DISPLAY_ID`, `NOT_DRAFT`, `STATUS_UNKNOWN`, `ORDER_NOT_FOUND`, `ORDER_GONE`.
+- **Display ID resolver:** `manage_orders action=delete` requires `id_kind` (no default): `"display_id"` resolves the small per-shop number (521 or 'A483', matched against `display_id` or `system_id`) via a two-stage search+scan resolver; `"id"` passes the internal numeric Pancake id directly. Returns structured error codes: `LIKELY_INTERNAL_ID`, `NOT_FOUND_DISPLAY_ID`, `AMBIGUOUS_DISPLAY_ID`, `NOT_DRAFT`, `STATUS_UNKNOWN`, `ORDER_NOT_FOUND`, `ORDER_GONE`.
+- **Path-safe IDs:** resource ids are validated by `ResourceIdSchema` (`src/shared/schemas.ts`), and the request builder rejects empty/`.`/`..` path segments with `VALIDATION_ERROR`
 - **Replay validation:** `tests/replay/` re-runs production traces against local handlers to gate response-size regressions
 
 ## Development
@@ -259,7 +263,7 @@ src/
 │   ├── pancake-http-client.ts
 │   ├── request-builder.ts
 │   └── response-parser.ts
-├── tools/                   # 24 MCP tools (24 files)
+├── tools/                   # 22 MCP tools + tool-registry.ts
 ├── resources/               # MCP reference resources
 ├── shared/                  # Schemas, errors, pagination
 ├── config.ts                # Environment configuration

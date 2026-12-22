@@ -8,15 +8,15 @@
 
 ## Executive Overview
 
-The Pancake POS MCP server is a Model Context Protocol implementation that wraps the Pancake POS REST API with **24 specialized tools** organized in 5 development phases. The server provides both **stdio** and **Streamable HTTP** transport options, making it compatible with Claude and other AI assistants for POS management automation.
+The Pancake POS MCP server is a Model Context Protocol implementation that wraps the Pancake POS REST API with **22 specialized tools** organized in 5 development phases. The server provides both **stdio** and **Streamable HTTP** transport options, making it compatible with Claude and other AI assistants for POS management automation.
 
 ### Key Metrics
-- **24 MCP Tools** across 5 business domains (Phase 5 + analytics wrapper)
+- **22 MCP Tools** across 5 business domains (Phase 5 + analytics wrapper)
 - **7 Static Reference Resources** (order statuses, shipping partners, webhook events, etc.)
 - **Rate Limiting:** 1,000 requests/minute, 10,000 requests/hour (token-bucket algorithm)
-- **Retry Strategy:** 3 attempts with exponential backoff (1s → 2s → 4s)
+- **Retry Strategy:** 3 attempts with exponential backoff (1s → 2s → 4s); GET retries 5xx/429/network/timeout, POST/PUT/DELETE retry only on 429
 - **Transport:** stdio (default) + Streamable HTTP
-- **Authentication:** Pancake API key + shop ID injection (transparent to tools)
+- **Authentication:** Pancake API key + shop ID injection (transparent to tools); HTTP/Workers transports require `MCP_AUTH_TOKEN` Bearer auth
 
 ---
 
@@ -26,13 +26,13 @@ The Pancake POS MCP server is a Model Context Protocol implementation that wraps
 src/
 ├── api-client/              # HTTP layer with rate limiting & retries
 │   ├── pancake-http-client.ts      # Main HTTP client (token-bucket, exponential backoff)
-│   ├── request-builder.ts           # URL construction with path encoding
+│   ├── request-builder.ts           # URL construction with path encoding (rejects empty/./.. segments)
 │   └── response-parser.ts           # Response parsing & error handling
-├── tools/                   # 24 MCP tools organized by phase
+├── tools/                   # 22 MCP tools organized by phase
 │   ├── Phase 1 (Core POS)
-│   │   ├── orders-tool.ts           # Order CRUD + print/ship/call_later
+│   │   ├── orders-tool.ts           # Order CRUD + ship/call_later (print → PRINT_UNSUPPORTED)
 │   │   ├── products-tool.ts         # Product CRUD + variations
-│   │   ├── customers-tool.ts        # Customer CRUD + reward history
+│   │   ├── customers-tool.ts        # Customer list/get/create/update + reward history (no delete)
 │   │   └── inventory-tool.ts        # Inventory reports by warehouse/category
 │   ├── Phase 2 (Supply Chain)
 │   │   ├── warehouses-tool.ts       # Warehouse CRUD
@@ -53,18 +53,17 @@ src/
 │   │   └── livestream-tool.ts       # Live selling sessions
 │   ├── Phase 5 (Operations)
 │   │   ├── employees-tool.ts        # Staff management
-│   │   ├── webhooks-tool.ts         # Event subscription management
-│   │   ├── statistics-tool.ts       # Analytics (inventory/sales/orders)
-│   │   ├── shop-info-tool.ts        # Shop profile get/update
+│   │   ├── statistics-tool.ts       # Order statistics (GET orders/statistics)
 │   │   ├── address-lookup-tool.ts   # Vietnamese address hierarchy
 │   │   └── analytics-tool.ts        # Analytics wrapper (top_orders, revenue_summary) + aggs extraction
-│   └── tool-registry.ts             # Registers all 24 tools with MCP server
+│   └── tool-registry.ts             # Registers all 22 tools with MCP server
 ├── resources/               # Static reference data as MCP Resources
 │   ├── reference-data-resources.ts  # Data definitions (order statuses, error codes, etc.)
 │   └── resource-registry.ts         # Registers 7 resources
 ├── shared/                  # Shared utilities
-│   ├── schemas.ts                   # Zod type definitions (PancakeAggregations, VietnamAddressSchema, etc.)
-│   ├── sort-options.ts              # ORDER_SORT_VALUES enum (18 values) + analytics sort mapping
+│   ├── schemas.ts                   # Zod type definitions (PancakeAggregations, VietnamAddressSchema, ResourceIdSchema, etc.)
+│   ├── auth.ts                      # verifyBearerToken (timing-safe; shared by index.ts + worker.ts)
+│   ├── sort-options.ts              # ORDER_SORT_VALUES enum (22 values; SORT_OPTIONS resource derives from it) + analytics sort mapping
 │   ├── error-handler.ts             # PancakeApiError + formatToolError
 │   └── pagination-helpers.ts        # Pagination result formatting (forwards aggs field)
 ├── config.ts                # Configuration (BASE_URL, API_KEY, SHOP_ID)
@@ -90,7 +89,7 @@ Each tool uses **two schemas for compatibility**:
 - **Discriminated Union Schema** (Zod): Strict runtime validation with exact type checking
 - **Flat Raw Schema** (MCP registration): Compatible with JSON Schema generation
 
-Example pattern (seen in all 24 tools):
+Example pattern (seen in all 22 tools):
 ```typescript
 // Handler receives discriminated union (strict runtime validation)
 const parsed = ordersToolSchema.parse(args);
@@ -127,13 +126,7 @@ await this.consumeToken();
 **Rationale:** Ensures predictable behavior; prevents sudden spike-based rate limit violations.
 
 ### 3. Exponential Backoff Retry (Configurable: 2-3 Attempts)
-Only retries on server errors (5xx status codes):
-```typescript
-if (response.status >= 500 && attempt < maxAttempts - 1) {
-  const delay = RETRY_BASE_MS * Math.pow(2, attempt); // 1s → 2s → 4s
-  await sleep(delay);
-}
-```
+GETs retry on 5xx, 429, network error, and timeout. POST/PUT/DELETE retry **only on 429** (request rejected unprocessed); any other retry could duplicate a side effect such as creating an order twice. Discarded response bodies are cancelled before retrying. See `executeWithRetry` in `pancake-http-client.ts`.
 
 **Default (Bun mode):** 3 attempts, 30s timeout, rate limiter enabled
 **Workers mode:** 2 attempts, 8s timeout, rate limiter disabled
@@ -172,11 +165,11 @@ new PancakeHttpClient(config, {
 `request-builder.ts` constructs paths with **path segment encoding** to prevent traversal attacks:
 ```typescript
 buildRequestUrl(baseUrl, shopId, apiKey, path, params)
-// Encodes: shop UUID, path segments, query parameters
-// Global prefixes bypass shop scope: ["/partners", "address"]
+// Encodes: shop ID, path segments, query parameters
+// Global prefixes bypass shop scope: partners, address, geo
 ```
 
-**Known Risk:** Path segments must be validated at call site (ID validation); see `code-standards.md` for UUID pattern enforcement.
+**Defense in depth:** the request builder rejects empty, `.` and `..` segments (including the shop ID) with `VALIDATION_ERROR`, because `new URL()` would otherwise normalise `../` out of the resource path. Tool schemas validate path-interpolated ids with `ResourceIdSchema` (`shared/schemas.ts`: letters, digits, `_`, `-` only); warehouse ids use `z.string().uuid()` and numeric order ids a positive-integer schema in `orders-tool.ts`.
 
 ### 5. 7 Static Reference Resources
 Registered as MCP Resources for quick lookup without API calls:
@@ -215,28 +208,31 @@ Tool handlers wrap results in `formatToolError()`, which MCP SDK parses as tool 
 ### MCP Integration
 | File | Lines | Responsibility |
 |------|-------|-----------------|
-| `tools/tool-registry.ts` | ~670 | Registers all 24 tools; core MCP integration |
+| `tools/tool-registry.ts` | ~670 | Registers all 22 tools; core MCP integration |
 | `resources/resource-registry.ts` | ~110 | Registers 7 static/dynamic resources |
 | `server.ts` | ~20 | MCP server factory |
 | `index.ts` | ~100+ | Bootstrap (stdio/HTTP), config loading |
 
-### Tools (24 implementations)
+### Tools (22 implementations)
 Each tool file (~80-120 lines):
 - Zod schema definition
 - Handler function with API calls
 - Error handling & pagination
 
 **Example:** `orders-tool.ts`
-- Actions: list, get, create, update, batch_update, delete, print, ship, call_later
-- `batch_update` (max 50/call): per-order patches (`note`/`status`/`tags`/`note_print`) via `Promise.allSettled`. Counts as 1 upstream tool action — replaces fan-out N updates from LLM
+- Actions: list, get, create, update, batch_update, delete, print, ship, call_later (`print` always fails with `PRINT_UNSUPPORTED`: Pancake returns a binary PDF; this server handles JSON only)
+- `batch_update` (max 50/call): per-order patches (`note`/`status`/`tags`/`note_print`) via `Promise.allSettled` in chunks of 5 concurrent PUTs; results projected through `ORDER_COMPACT_MASK`. Counts as 1 upstream tool action — replaces fan-out N updates from LLM
+- `ship` / `call_later` return partner or call-later records, not orders: compact mode only strips `editor_id`/`creator_id` (`stripApiKeyFields`), no mask
 - Uses: `client.getList()`, `client.post()`, `client.put()`, `client.delete()`
 
 ### Shared Utilities
 | File | Responsibility |
 |------|-----------------|
-| `shared/schemas.ts` | Zod base types (PancakeResponse, PancakeListResponse) |
+| `shared/schemas.ts` | Zod base types (PancakeResponse, PancakeListResponse), `ResourceIdSchema` for path ids |
+| `shared/auth.ts` | `verifyBearerToken()` — timing-safe Bearer check for HTTP + Workers |
 | `shared/error-handler.ts` | PancakeApiError class, formatToolError() |
-| `shared/pagination-helpers.ts` | formatPaginatedResult() wrapper |
+| `shared/pagination-helpers.ts` | formatPaginatedResult() wrapper (`total`/`totalPages` are `null` when the API omits pagination metadata) |
+| `shared/upsert-guard.ts` | `assertUpsertKeptId()` — `UPSERT_CREATED_NEW_RECORD` when a POST-by-id "update" returns a different id |
 
 ---
 
@@ -262,9 +258,9 @@ Each tool file (~80-120 lines):
 **Tools:** manage_crm_contacts, manage_crm_deals, manage_crm_activities, manage_ecommerce, manage_livestream  
 **Maturity:** Production-ready
 
-### Phase 5: Operations (5 tools)
+### Phase 5: Operations (4 tools)
 **Business Value:** Business intelligence & admin  
-**Tools:** manage_employees, manage_webhooks, get_statistics, get_shop_info, lookup_address  
+**Tools:** manage_employees, get_statistics, analytics, lookup_address  
 **Maturity:** Production-ready
 
 ---
@@ -290,7 +286,7 @@ Each tool file (~80-120 lines):
 
 **Files:** `shared/response-projection.ts`, `shared/compact-masks.ts`, updates to 4 tools
 
-**Backlog:** Remaining tools (combos, promotions, vouchers, CRM, ecommerce, livestream, employees, webhooks, statistics, shop-info) lack compact masks — flagged for future phases.
+**Backlog:** Remaining tools (combos, promotions, vouchers, CRM, ecommerce, livestream, employees, statistics) lack compact masks — flagged for future phases.
 
 ### 3. Replay Framework & Phase 6 Validation (2026-05-08)
 **Framework:** `tests/replay/` with byte-reduction metrics validation against production traces.
@@ -332,19 +328,19 @@ Each tool file (~80-120 lines):
 
 **Implementation:** Leverages aggs preservation + sort options; analytics queries execute in 1 API call (no pagination loops).
 
-**Files:** `tools/analytics-tool.ts`, `tools/tool-registry.ts` (24 tools now)
+**Files:** `tools/analytics-tool.ts`, `tools/tool-registry.ts` (24 tools at the time; 22 after the 2026-10-08 removals)
 
 ### 8. Orders Delete: Display ID Resolver (2026-05-09)
-**Feature:** `manage_orders action=delete` now defaults to interpreting `order_id` as `display_id` (small per-shop sequential number like 521 or 'A483'), with automatic resolver to internal Pancake id.
+**Feature:** `manage_orders action=delete` resolves a `display_id` (small per-shop sequential number like 521 or 'A483') to the internal Pancake id. `id_kind` is **required** (no default): `"display_id"` runs the resolver, `"id"` skips it and requires a numeric id.
 
 **Two-Stage Resolver:**
-- **Stage 1 (Search-narrow):** `filter_status=[0] + search=<n> + page_size=200` — catches most cases where display_id is indexed
+- **Stage 1 (Search-narrow):** `filter_status=[0] + search=<n> + page_size=200 + fields=[id, system_id, display_id, status]` — catches most cases where display_id is indexed
 - **Stage 2 (Page-scan fallback, max 5×200 rows):** Full scan of recent status=0 orders when stage 1 returns empty
 
 **Error Codes (new `PancakeApiError`):**
 - `LIKELY_INTERNAL_ID` (400) — input >1M (looks like internal id; user should set `id_kind="id"`)
 - `NOT_FOUND_DISPLAY_ID` (404) — no match in searched range
-- `AMBIGUOUS_DISPLAY_ID` (409) — multiple orders match (user must disambiguate with internal id)
+- `AMBIGUOUS_DISPLAY_ID` (409) — more than one row matches, including one row matching on `system_id` and another on `display_id` (user must disambiguate with internal id)
 - `NOT_DRAFT` (409) — order status ≠0 (only draft orders deletable)
 - `STATUS_UNKNOWN` (500) — pre-check GET succeeded but `status` field missing
 - `ORDER_NOT_FOUND` (404) — pre-check GET returned 404 (order removed upstream)
@@ -352,7 +348,7 @@ Each tool file (~80-120 lines):
 
 **Pre-Check:** Before DELETE, resolver verifies `status=0` via GET. Fails fast on non-draft orders.
 
-**Field Resolution:** Response field named `system_id` (post-filter uses `system_id ?? display_id ?? id`).
+**Field Resolution:** A row matches when either `system_id` or `display_id` equals the input — shops differ in which column carries the user-facing number ('A483'-style codes live in `display_id`). Matches in different rows are ambiguous, never auto-picked.
 
 **Files:** `tools/orders-tool.ts` (resolveOrderDisplayId function), test fixtures in `tests/fixtures/orders-delete/`
 
@@ -390,7 +386,7 @@ Tool returns text JSON
 
 ### Error Handling
 ```
-API Error (5xx) → Retry with backoff (up to 3 attempts)
+API Error (5xx/429, GET) → Retry with backoff (up to 3 attempts); POST/PUT/DELETE retry only on 429
 API Error (4xx) → PancakeApiError thrown → formatToolError() → MCP error response
 Network timeout (30s) → Abort → formatToolError() → MCP error response
 ```
@@ -404,7 +400,7 @@ Network timeout (30s) → Abort → formatToolError() → MCP error response
 2. **If insufficient tokens:** Sleep until refill brings tokens to 1+
 3. **Deduct token** from both buckets
 4. **Execute fetch** with 30s timeout
-5. **On 5xx error:** Wait backoff, retry (deducts more tokens)
+5. **On 5xx/429 (GET) or 429 (POST/PUT/DELETE):** Wait backoff, retry (deducts more tokens)
 
 ### Example Timeline (High Load)
 ```
@@ -464,37 +460,39 @@ shop scope.
 | `orders` | ✓ | ✓ | Dual-format applied in `VietnamAddressSchema` (see changelog entry 2026-04-28) |
 | `customers` | ✓ via `shop_customer_addresses[]` (note: not `addresses[]`) | ✗ | Pancake has not migrated this endpoint to 2-tier yet |
 | `warehouses` | ✓ flat fields | ✗ | Same — OLD only |
-| `shop-info` | unknown | unknown | GET endpoint `/shops/{id}/shop` returns HTTP 404 — separate upstream issue |
 
 Phase 3 of the address overhaul (apply `VietnamAddressSchema` to
-customers/warehouses/shop-info) was **cancelled** rather than deferred (see
+customers/warehouses) was **cancelled** rather than deferred (see
 changelog 2026-04-28): exposing `new_*` fields on these tools would let LLMs
 send IDs the backend silently drops. Re-evaluate when Pancake migrates the
 remaining endpoints.
 
-**`shop-info-tool` GET is also known-broken** — `/shops/{id}/shop` returns 404
-on shop 123456789 with api_key. Update path (`shop/update`) untested. Not
-wrapped with deprecation interceptor yet — investigation pending.
+**Implementation gap:** `manage_customers` create/update now validate
+`shop_customer_addresses[]` with `CustomerAddressSchema` (`customers-tool.ts`),
+which extends `VietnamAddressSchema` and requires either a complete OLD or NEW
+location set — unless the address carries an existing `id`, which may omit the
+location set and send only contact fields (`address`, `full_name`, `phone_number`).
+Whether Pancake persists NEW ids on customers is unverified, so this
+contradicts the cancellation above until confirmed against a live shop.
 
 ---
 
 ## Known Issues & Patterns
 
 ### Critical Issues (from code review)
-1. **Path Traversal Risk:** `buildRequestUrl` doesn't encode path segments
-   - `address-lookup-tool.ts` most exposed (uses `z.string()` for IDs)
-   - Mitigation: UUID validation via `z.string().uuid()` in future
-   
-2. **getRaw() Missing Error Check:** `PancakeHttpClient.getRaw()` skips `response.ok` validation
-   - Only `address-lookup-tool.ts` uses getRaw
-   - Mitigation: Replace with `client.get()` or add error check
+1. ~~**Path Traversal Risk:**~~ Resolved — the request builder rejects empty/`.`/`..` segments and tool schemas validate ids with `ResourceIdSchema`. See *URL Path Security* above.
 
-3. ~~**address-lookup-tool 404 upstream:**~~ Resolved 2026-04-28 — endpoint renamed `/address/*` → `/geo/*`. See *Vietnam Address Handling* above.
+2. ~~**address-lookup-tool 404 upstream:**~~ Resolved 2026-04-28 — endpoint renamed `/address/*` → `/geo/*`. See *Vietnam Address Handling* above.
 
 ### Minor Inconsistencies
-- `shop-info-tool.ts` uses `client.post("shop/update")` (unique pattern)
-- `promotions-tool.ts` UpdateAction missing `applicable_product_ids` field
 - Discount values have no bounds checking (allows negative/>100%)
+- `manage_orders action=print` is exposed but always returns `PRINT_UNSUPPORTED`: Pancake's print endpoint returns a binary PDF and the HTTP client only parses JSON
+- Customer update (`POST customers` with `customer.id`) and combo update (`POST combo-products` with `combo_product.id`) rely on upsert-by-id, which is **unverified** against the live API. `assertUpsertKeptId` (`shared/upsert-guard.ts`) throws `UPSERT_CREATED_NEW_RECORD` with the new id if the response id differs, so a silently created duplicate surfaces instead of passing as an update.
+
+### Removed Tools
+- `manage_webhooks` — Pancake documents webhooks only as a UI setting (Cấu hình → Cấu hình ứng dụng), with no API endpoint. The `webhook-events` resource remains as payload reference.
+- `get_shop_info` — no documented endpoint; `/shops/{id}/shop` returned 404 with api_key auth.
+- `manage_customers` `delete` action — no documented customer-delete endpoint.
 
 ### URL Routing Patterns
 - **Global prefixes** (bypass shop scope): `["/partners", "/address", "/geo"]` (with/without leading slash)
@@ -556,7 +554,6 @@ Recommended checklist (not yet automated):
 - [ ] Order list with pagination (tests rate limiter + pagination parser)
 - [ ] Product create → variation create → update
 - [ ] Warehouse transfer between two warehouses
-- [ ] Webhook create + event subscription validation
 - [ ] High throughput (100+ reqs/min) to verify rate limiting
 
 ### Known Test Gaps
@@ -598,15 +595,12 @@ Recommended checklist (not yet automated):
 
 ### Recommended Short-Term
 1. Add unit tests for rate limiter behavior
-2. Fix path traversal vulnerability (encode segments)
-3. Add getRaw() error check in address-lookup-tool.ts
-4. Validate discount values (0-100% range)
+2. Validate discount values (0-100% range)
 
 ### Recommended Medium-Term
 1. Implement caching layer for frequently accessed resources (products, categories)
-2. Add webhook event type validation
-3. Support batch operations for bulk imports
-4. Add integration tests against Pancake sandbox API
+2. Support batch operations for bulk imports
+3. Add integration tests against Pancake sandbox API
 
 ### Recommended Long-Term
 1. Add GraphQL layer for complex multi-tool queries
@@ -623,4 +617,4 @@ Recommended checklist (not yet automated):
 
 ---
 
-**Last Updated:** 2026-05-12
+**Last Updated:** 2026-10-08

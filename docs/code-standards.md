@@ -1,7 +1,7 @@
 # Pancake POS MCP - Code Standards
 
 **Version:** 0.1.0  
-**Last Updated:** 2026-04-10  
+**Last Updated:** 2026-10-08  
 **Applies To:** All TypeScript files in `src/`
 
 ---
@@ -15,7 +15,7 @@ src/
 │   ├── pancake-http-client.ts       # Main HTTP client (rate limiter, retries)
 │   ├── request-builder.ts           # URL construction
 │   └── response-parser.ts           # Response parsing
-├── tools/                   # 24 MCP tools
+├── tools/                   # 22 MCP tools
 │   ├── orders-tool.ts
 │   ├── products-tool.ts
 │   ├── ... (20 more)
@@ -24,7 +24,8 @@ src/
 │   ├── reference-data-resources.ts  # Resource data
 │   └── resource-registry.ts         # Registers resources
 ├── shared/                  # Shared utilities
-│   ├── schemas.ts                   # Zod types
+│   ├── schemas.ts                   # Zod types (incl. ResourceIdSchema for path ids)
+│   ├── auth.ts                      # Timing-safe Bearer token check (HTTP + Workers)
 │   ├── error-handler.ts             # Error classes
 │   └── pagination-helpers.ts        # Pagination utilities
 ├── config.ts                # Configuration loading
@@ -118,7 +119,7 @@ All tool names use `manage_` prefix:
 - ✗ `order_tool`, `createProduct`, `warehouse_crud`
 
 Exception: Query tools use `get_` prefix:
-- ✓ `get_statistics`, `get_shop_info`
+- ✓ `get_statistics`
 - ✓ `lookup_address` (special case: address lookup)
 
 ### Parameter Names (Match Pancake API)
@@ -139,7 +140,7 @@ phone: z.string(),                // Renamed from API
 
 ---
 
-## 4. Tool Implementation Pattern (24 Tools)
+## 4. Tool Implementation Pattern (22 Tools)
 
 ### Template (Must Follow)
 Every tool file follows this exact structure:
@@ -307,7 +308,7 @@ When implementing a new tool that returns large objects:
 
 **Current Coverage (as of 2026-05-08):**
 - ✓ orders, products, warehouses, address-lookup (compact masks implemented)
-- ○ combos, promotions, vouchers, CRM, ecommerce, livestream, employees, webhooks, statistics, shop-info (backlog)
+- ○ combos, promotions, vouchers, CRM, ecommerce, livestream, employees, statistics (backlog)
 
 ---
 
@@ -324,32 +325,13 @@ All HTTP operations go through these methods:
 | `async post<T>(path, body?)` | Create/action + error check | Auto-parsed to PancakeResponse<T> |
 | `async put<T>(path, body?)` | Update + error check | Auto-parsed to PancakeResponse<T> |
 | `async delete(path)` | Delete + error check | Auto-parsed to PancakeResponse<void> |
-| `async getRaw<T>(path, params?)` | Unvalidated JSON (AVOID) | Returns T directly |
-
-### Never Use getRaw() For New Code
-`getRaw()` skips error validation (critical bug):
-
-✗ **Do NOT use:**
-```typescript
-const data = await client.getRaw("/orders"); // No error check!
-if (data.error) { // Bug: data is whole response, not wrapped
-  // ...
-}
-```
-
-✓ **Use instead:**
-```typescript
-const result = await client.get("/orders");  // Validates response.ok
-if (result.error) {  // Now safe to check
-  // ...
-}
-```
 
 ### Rate Limiting Behavior (Automatic)
 - Checked before every fetch
 - Tool authors don't need to do anything
 - If limit exceeded, tool waits (not an error)
 - No exponential backoff needed in tool code
+- Retries are method-aware: GET retries 5xx/429/network/timeout; POST/PUT/DELETE retry only on 429 (never resend a request the server may have processed). Do not add retry loops in tools.
 
 ✓ **Correct (rate limiter is transparent):**
 ```typescript
@@ -524,15 +506,17 @@ await client.get("/crm/contacts");                // /shops/{shopId}/crm/contact
 ```
 
 ### Path Segment Encoding (Security)
-Request builder must encode path segments:
+Every id interpolated into a URL path MUST be validated in the tool schema with `ResourceIdSchema` (`src/shared/schemas.ts`) — or a stricter schema such as `z.string().uuid()` or a positive-integer order id. Never use bare `z.string()` for a path id.
 
 ✓ **Correct:**
 ```typescript
-// IDs encoded to prevent traversal
-new URL(`/shops/${encodeURIComponent(shopId)}/orders`, baseUrl)
+const GetAction = z.object({
+  action: z.literal("get"),
+  combo_id: ResourceIdSchema.describe("Combo ID"),
+});
 ```
 
-✓ **Resolved (2026-05-10):** Path segments are now encoded via `encodePathSegments()` in `request-builder.ts` line 40-42. All URL construction goes through `buildRequestUrl()` which calls this function.
+✓ **Resolved:** `encodePathSegments()` in `request-builder.ts` encodes each segment and rejects empty, `.` and `..` segments (shop ID included) with `VALIDATION_ERROR` — encoding alone was insufficient because `new URL()` normalises dot segments, so an id like `../orders/521` escaped its resource path. `ResourceIdSchema` rejects such ids earlier, at schema validation. All URL construction goes through `buildRequestUrl()`.
 
 ---
 
@@ -700,7 +684,8 @@ const delay = RETRY_BASE_MS * Math.pow(2, attempt);
 - [ ] All parameters have `.describe()`
 - [ ] Handler follows switch/case pattern
 - [ ] No try-catch in tool handler (registry handles)
-- [ ] Uses `client.get/getList/post/put/delete` (not getRaw)
+- [ ] Uses `client.get/getList/post/put/delete`
+- [ ] Path ids validated with `ResourceIdSchema` (or stricter)
 - [ ] List operations call `formatPaginatedResult()`
 - [ ] Pagination params use `page_number` / `page_size`
 - [ ] No hardcoded secrets
@@ -717,16 +702,12 @@ const delay = RETRY_BASE_MS * Math.pow(2, attempt);
 ## 16. Known Bugs & Deprecations
 
 ### Critical (Must Fix)
-| Issue | Location | Fix | Priority |
-|-------|----------|-----|----------|
-| Path traversal | `request-builder.ts` | Encode path segments with `encodeURIComponent()` | HIGH |
-| getRaw() no error check | `address-lookup-tool.ts` | Use `client.get()` instead | HIGH |
+None open. (Path traversal: resolved — see §9 *Path Segment Encoding*.)
 
 ### Minor (Consider)
 | Issue | Location | Fix | Priority |
 |-------|----------|-----|----------|
 | Discount bounds | `promotions-tool.ts` | Add `.min(0).max(100)` to discount_value | LOW |
-| promotions UpdateAction | `promotions-tool.ts` | Add `applicable_product_ids` to UpdateAction schema | LOW |
 
 ---
 
@@ -745,7 +726,6 @@ const delay = RETRY_BASE_MS * Math.pow(2, attempt);
 ### DON'T
 - Use `any` types (except error handlers)
 - Catch errors in tool handlers
-- Use getRaw() for new code
 - Hardcode secrets in source
 - Rename API parameters
 - Skip parameter descriptions

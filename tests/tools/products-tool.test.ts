@@ -138,3 +138,68 @@ describe("products compact projection (Phase 3)", () => {
     }
   });
 });
+
+describe("products create/update/create_variation (docs §2.3/§2.4)", () => {
+  const variation = {
+    fields: [{ name: "Màu", value: "Trắng" }],
+    retail_price: 140000,
+  };
+
+  it("create wraps in product, requires variations with retail_price, brand_id string", async () => {
+    const client = mockClient({ post: vi.fn().mockResolvedValue({ data: { id: "p" }, success: true }) });
+    expect(productsToolSchema.safeParse({ action: "create", name: "N" }).success).toBe(false);
+    expect(
+      productsToolSchema.safeParse({ action: "create", name: "N", variations: [{ fields: [{ name: "a", value: "b" }] }] })
+        .success,
+    ).toBe(false);
+    const parsed = productsToolSchema.parse({
+      action: "create",
+      name: "N",
+      brand_id: "a205de96-1d36-443e-9dd8-5f12f1b26909",
+      retail_price: 5,
+      keyword: "k",
+      variations: [variation],
+    });
+    await handleProductsTool(parsed, client);
+    const body = (client.post as ReturnType<typeof vi.fn>).mock.calls[0]![1] as {
+      product: Record<string, unknown>;
+    };
+    expect(body.product.brand_id).toBe("a205de96-1d36-443e-9dd8-5f12f1b26909");
+    expect(body.product.variations).toEqual([variation]);
+    expect(body.product).not.toHaveProperty("retail_price");
+    expect(body.product).not.toHaveProperty("keyword");
+    expect(body.product).not.toHaveProperty("action");
+  });
+
+  it("create_variation PUTs products/{id} with a new id-less variation (docs §2.4)", async () => {
+    const client = mockClient({ put: vi.fn().mockResolvedValue({ data: { id: "p" }, success: true }) });
+    await handleProductsTool(
+      productsToolSchema.parse({ action: "create_variation", product_id: "p-1", ...variation }),
+      client,
+    );
+    expect(client.put).toHaveBeenCalledWith("products/p-1", { product: { variations: [variation] } });
+    expect(client.post).not.toHaveBeenCalled();
+  });
+
+  it("update variation without id requires fields + retail_price; with id does not", () => {
+    const base = { action: "update", product_id: "p-1" };
+    expect(productsToolSchema.safeParse({ ...base, variations: [{ retail_price: 1 }] }).success).toBe(false);
+    expect(productsToolSchema.safeParse({ ...base, variations: [{ id: "v-1", retail_price: 1 }] }).success).toBe(true);
+    expect(productsToolSchema.safeParse({ ...base, variations: [variation] }).success).toBe(true);
+  });
+
+  it("update with only stripped/unknown fields is refused instead of sending an empty product", async () => {
+    const put = vi.fn();
+    const client = mockClient({ put });
+    // retail_price is not a product-level field any more: zod strips it, leaving nothing to send.
+    const parsed = productsToolSchema.parse({ action: "update", product_id: "p-1", retail_price: 1000 });
+    await expect(handleProductsTool(parsed, client)).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it("rejects path-unsafe product_id", () => {
+    for (const action of ["get", "delete", "list_variations"]) {
+      expect(productsToolSchema.safeParse({ action, product_id: "../x" }).success).toBe(false);
+    }
+  });
+});

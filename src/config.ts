@@ -9,10 +9,18 @@ const envSchema = z.object({
     .url()
     .default("https://pos.pages.fm/api/v1"),
   PORT: z.coerce.number().int().positive().default(3000),
-  MCP_AUTH_TOKEN: z.string().optional().describe("Bearer token for HTTP transport auth"),
+  // Empty/whitespace-only is treated as unset. Required (non-empty) for HTTP/Workers transports.
+  MCP_AUTH_TOKEN: z
+    .string()
+    .trim()
+    .optional()
+    .transform((v) => (v ? v : undefined))
+    .describe("Bearer token for HTTP transport auth"),
 });
 
-export type PancakeConfig = z.infer<typeof envSchema>;
+type ParsedEnv = z.infer<typeof envSchema>;
+// The transform makes the key required in the inferred type; callers may omit it.
+export type PancakeConfig = Omit<ParsedEnv, "MCP_AUTH_TOKEN"> & { MCP_AUTH_TOKEN?: string | undefined };
 
 export function loadConfig(
   source: Record<string, unknown> = process.env,

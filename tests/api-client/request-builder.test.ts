@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { buildQueryParams, buildRequestUrl } from "../../src/api-client/request-builder.js";
+import { PancakeApiError } from "../../src/shared/error-handler.js";
 
 describe("buildQueryParams - array serialization", () => {
   test("single-value array → key[]=v", () => {
@@ -88,5 +89,31 @@ describe("buildRequestUrl - integration with arrays", () => {
   test("empty array param does not appear in URL", () => {
     const url = buildRequestUrl("https://x.com/v1", "s", "k", "orders", { fields: [] });
     expect(url).not.toContain("fields");
+  });
+});
+
+describe("buildRequestUrl - path segment validation", () => {
+  const build = (path: string) => buildRequestUrl("https://x.com/v1", "shop1", "k", path);
+
+  test.each([
+    "customers/../orders/521",
+    "products/..",
+    "suppliers/",
+    "partners/../shops/999/orders",
+    "orders/./1",
+    "customers//1",
+  ])("rejects %s", (path) => {
+    expect(() => build(path)).toThrow(PancakeApiError);
+    expect(() => build(path)).toThrow(/Invalid path segment/);
+  });
+
+  test("rejects dot-segment shop id", () => {
+    expect(() => buildRequestUrl("https://x.com/v1", "..", "k", "orders")).toThrow(PancakeApiError);
+  });
+
+  test("normal paths unchanged, ids still encoded", () => {
+    expect(build("customers/123")).toBe("https://x.com/v1/shops/shop1/customers/123?api_key=k");
+    expect(build("/orders/a b")).toBe("https://x.com/v1/shops/shop1/orders/a%20b?api_key=k");
+    expect(build("partners")).toBe("https://x.com/v1/partners?api_key=k");
   });
 });

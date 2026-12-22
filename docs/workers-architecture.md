@@ -11,9 +11,9 @@ Unlike Bun/HTTP server (persistent server), Cloudflare Workers creates a fresh M
 Client Request
   ↓
   Cloudflare Workers fetch handler (src/worker.ts)
-  ├─ Load config from env variables (cached across requests)
-  ├─ Get or create HTTP client (cached, reused across requests)
-  ├─ Auth verification (timing-safe token comparison)
+  ├─ Load config from env variables (re-parsed per request, so auth never uses stale env)
+  ├─ Auth: 500 if MCP_AUTH_TOKEN unset, 401 if Bearer token missing/wrong
+  ├─ Get or create HTTP client (created after auth, cached, reused across requests)
   ├─ Create fresh MCP server instance
   ├─ Create fresh transport instance
   ├─ Handle request
@@ -24,11 +24,11 @@ Client Response
 ```
 
 **Key Design:**
-- **Config + Client:** Cached at module level (reused across requests)
+- **Config:** Re-parsed per request (cheap); **Client:** cached at module level (reused across requests)
 - **Server + Transport:** Fresh per request (required by MCP SDK stateless behavior)
 - **Timeout:** 8 seconds (vs 30s in Bun mode, constrained by Workers)
 - **Rate Limiter:** Disabled (per-request mode incompatible with stateful token bucket)
-- **Retries:** Reduced to 2 attempts (vs 3 in Bun mode, to fit within timeout)
+- **Retries:** Reduced to 2 attempts (vs 3 in Bun mode, to fit within timeout). Same policy as Bun: GET retries on 5xx/429/network/timeout; POST/PUT/DELETE retry only on 429
 
 ## Configuration (wrangler.toml)
 
@@ -48,7 +48,7 @@ Secrets are managed separately:
 ```bash
 wrangler secret put PANCAKE_POS_API_KEY
 wrangler secret put PANCAKE_POS_SHOP_ID
-wrangler secret put MCP_AUTH_TOKEN  # optional, for Bearer token auth
+wrangler secret put MCP_AUTH_TOKEN  # required: /mcp returns 500 until set
 ```
 
 ## HTTP Client Tuning (Workers Mode)
@@ -81,34 +81,18 @@ new PancakeHttpClient(config, {
 
 Workers fetch handler includes built-in:
 - **CORS Support:** Preflight (OPTIONS) + headers on all responses
-- **Timing-Safe Auth:** Bearer token verification using `crypto.subtle.timingSafeEqual`
+- **Timing-Safe Auth:** `verifyBearerToken` in `src/shared/auth.ts` (shared with Bun `--http`) — SHA-256 both tokens, then constant-time compare, so neither content nor length leaks
 - **Health Endpoint:** `/health` (no auth required)
 
-```typescript
-// Auth required if MCP_AUTH_TOKEN is set in env
-const authToken = config.MCP_AUTH_TOKEN;
-if (authToken) {
-  const token = authHeader?.startsWith("Bearer ")
-    ? authHeader.slice(7)
-    : "";
-  if (!token || !(await verifyToken(token, authToken))) {
-    return new Response(JSON.stringify({ error: "Unauthorized" }), {
-      status: 401,
-      headers: { "Content-Type": "application/json", ...CORS_HEADERS },
-    });
-  }
-}
-```
+Auth is mandatory: the `/mcp` branch in `src/worker.ts` returns 500 (`MCP_AUTH_TOKEN not configured`) when the token is unset or empty/whitespace, and 401 (`Unauthorized`) when the Bearer header is missing or does not match.
 
 ## Endpoints
 
 | Path | Auth | Purpose |
 |------|------|---------|
 | `GET /health` | No | Health check |
-| `POST /mcp` | Yes* | MCP protocol endpoint |
+| `POST /mcp` | Yes (required) | MCP protocol endpoint |
 | `OPTIONS /*` | No | CORS preflight |
-
-*Auth required only if `MCP_AUTH_TOKEN` is set.
 
 ## Advantages Over Bun/HTTP
 - **Automatic Scaling:** Global edge network, no infrastructure management

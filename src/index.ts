@@ -2,6 +2,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { loadConfig } from "./config.js";
 import { PancakeHttpClient } from "./api-client/pancake-http-client.js";
 import { createServer } from "./server.js";
+import { verifyBearerToken } from "./shared/auth.js";
 
 const args = process.argv.slice(2);
 const transportMode = args.includes("--http") ? "http" : "stdio";
@@ -32,7 +33,11 @@ if (transportMode === "stdio") {
 
   const authToken = config.MCP_AUTH_TOKEN;
   if (!authToken) {
-    console.error("[pancake-pos-mcp] WARNING: No MCP_AUTH_TOKEN set. HTTP endpoint is unauthenticated.");
+    console.error(
+      "[pancake-pos-mcp] ERROR: MCP_AUTH_TOKEN is required for --http mode (refusing to serve an unauthenticated endpoint). " +
+        "Set a non-empty MCP_AUTH_TOKEN, or use stdio transport.",
+    );
+    process.exit(1);
   }
 
   const httpServer = Bun.serve({
@@ -47,14 +52,11 @@ if (transportMode === "stdio") {
       }
 
       if (url.pathname === "/mcp") {
-        if (authToken) {
-          const authHeader = req.headers.get("authorization");
-          if (authHeader !== `Bearer ${authToken}`) {
-            return new Response(JSON.stringify({ error: "Unauthorized" }), {
-              status: 401,
-              headers: { "Content-Type": "application/json" },
-            });
-          }
+        if (!(await verifyBearerToken(req.headers.get("authorization"), authToken))) {
+          return new Response(JSON.stringify({ error: "Unauthorized" }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          });
         }
         const transport = await createPerRequestTransport();
         return transport.handleRequest(req);

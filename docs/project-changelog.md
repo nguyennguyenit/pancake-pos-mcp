@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+### Code-review fixes: mandatory transport auth, path-safe ids, docs-aligned tool bodies (2026-10-08)
+
+**Motivation:** A code review found an optionally unauthenticated HTTP/Workers endpoint, path traversal through `..` ids (`new URL()` normalises dot segments even after encoding), retries that could duplicate mutations, and several tools whose endpoints or body shapes did not match `docs/poscake-api-docs.md`.
+
+**Changes:**
+- Auth: `MCP_AUTH_TOKEN` is **required** for `--http` (process exits if unset) and Workers (`/mcp` → 500 if unset, 401 if wrong; `/health` stays open). Empty/whitespace token counts as unset. Shared timing-safe check in `src/shared/auth.ts`.
+- Path safety: `encodePathSegments` rejects empty/`.`/`..` segments with `VALIDATION_ERROR`; new `ResourceIdSchema` (`src/shared/schemas.ts`) validates path ids in tool schemas.
+- HTTP client: GET retries 5xx/429/network/timeout; POST/PUT/DELETE retry only on 429. Discarded retry bodies are cancelled; rate-limiter refill keeps the fractional remainder.
+- Response parser: `200 + success:false` falls back to flat `message` / `error_code`; API error text truncated to 500 chars.
+- Resources: `shipping-partners` propagates fetch errors instead of returning `[]` (only successful arrays are cached). `ORDER_SORT_VALUES` gains 4 documented values; the `sort-options` resource derives from it.
+- Removed tools: `manage_webhooks` (webhooks are UI-configured, no API) and `get_shop_info` (no documented endpoint) — 22 tools. `manage_customers` `delete` removed (no documented endpoint); `update` is `POST customers` with `customer.id`; `add_note` requires `conversation_id` + `page_id`. Addresses carrying an existing `id` may update contact fields without a full location set.
+- Upsert guard: customer update and combo update (`POST` with the id inside the body) throw `UPSERT_CREATED_NEW_RECORD` when the response id differs from the requested id (`src/shared/upsert-guard.ts`). Upsert-by-id is **unverified** against the live API; the guard makes a silent duplicate visible.
+- Orders: `delete` requires `id_kind` (no default); resolver requests `fields` and matches `system_id` OR `display_id` (matches in different rows → `AMBIGUOUS_DISPLAY_ID`). `batch_update` results projected via `ORDER_COMPACT_MASK` and run 5 PUTs at a time. `ship` and `call_later` are not order objects: compact mode only strips `editor_id`/`creator_id`. `print` returns `PRINT_UNSUPPORTED` (endpoint serves a binary PDF). `update` with `items` refuses when status is unreadable (`STATUS_UNKNOWN`). Verify-after-update no longer warns on numerically equal values or on `shipping_fee` recalculated by an address change.
+- Products: `create` wraps the body in `product` with required `variations[]`; `brand_id` is a string; `create_variation` = `PUT products/{id}` with one id-less variation; `update` with no sendable fields → `VALIDATION_ERROR`.
+- Inventory/sales tools rewritten to the docs: `get_statistics` → `GET orders/statistics` (`start_date`/`end_date` required, `group_by` date|status|source); stocktaking → `stocktakings` with `stocktaking` wrapper and signed `changed_quantity`; purchases `purchase` wrapper (`supplier_products_id`, `received_at`, `imported_price`); transfers `transfer` wrapper (`from_warehouse_id`, `to_warehouse_ids[]`); returns items use `product_id` + `variation_id` (+ `returned_quantity`); combos `combo_product` wrapper, update = `POST combo-products` with the id in the body (sent as a number when all digits). Purchases/stocktaking `status` is limited to 0..1 on create only; update accepts any integer status code.
+- Registry flat shapes aligned with handler schemas; wrappers stringify `result ?? null`. When the API omits paging metadata, `pagination.total` and `totalPages` are `null` (unknown) instead of 0.
+
+**API Behavior:** Breaking. HTTP/Workers deployments must set `MCP_AUTH_TOKEN`. Removed tools/actions are gone. Callers must pass `id_kind` on order delete and use the renamed fields/params above for statistics, stocktaking, purchases, transfers, returns, combos, products, and customer notes.
+
+**Test Status:** `bun run typecheck` clean; vitest 244/244.
+
 ### Auth error clarity + HTTP client attempt budget (2026-10-08)
 
 **Motivation:** Issue #2 — users saw `403` on both `pos.pages.fm` and `pos.pancake.vn` with an apparently correct key. Live probing showed Pancake returns `403 {"message":"api_key is invalid","error_code":105}` only when the key itself is rejected (a wrong shop ID yields `404`), and a trailing space/newline from copy-paste is enough to trigger it.

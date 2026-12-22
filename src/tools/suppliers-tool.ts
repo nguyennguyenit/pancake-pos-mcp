@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { PancakeHttpClient } from "../api-client/pancake-http-client.js";
 import { formatPaginatedResult } from "../shared/pagination-helpers.js";
-import { PaginationParams } from "../shared/schemas.js";
+import { PaginationParams, ResourceIdSchema } from "../shared/schemas.js";
 
 const ListAction = z.object({
   action: z.literal("list"),
@@ -11,7 +11,7 @@ const ListAction = z.object({
 
 const GetAction = z.object({
   action: z.literal("get"),
-  supplier_id: z.string().describe("Supplier ID"),
+  supplier_id: ResourceIdSchema.describe("Supplier ID"),
 });
 
 const CreateAction = z.object({
@@ -25,7 +25,7 @@ const CreateAction = z.object({
 
 const UpdateAction = z.object({
   action: z.literal("update"),
-  supplier_id: z.string().describe("Supplier ID to update"),
+  supplier_id: ResourceIdSchema.describe("Supplier ID to update"),
   name: z.string().optional(),
   phone_number: z.string().optional(),
   email: z.string().optional(),
@@ -35,7 +35,7 @@ const UpdateAction = z.object({
 
 const DeleteAction = z.object({
   action: z.literal("delete"),
-  supplier_id: z.string().describe("Supplier ID to delete"),
+  supplier_id: ResourceIdSchema.describe("Supplier ID to delete"),
 });
 
 export const suppliersToolSchema = z.discriminatedUnion("action", [

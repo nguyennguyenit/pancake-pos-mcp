@@ -1,15 +1,12 @@
 import { z } from "zod";
 import type { PancakeHttpClient } from "../api-client/pancake-http-client.js";
-import { DateRangeParams } from "../shared/schemas.js";
 
-const StatisticsType = z.enum(["inventory", "sales", "orders"]);
-
+// docs §12: GET /orders/statistics, start_date/end_date required (unix), group_by date|status|source.
 const GetStatisticsAction = z.object({
   action: z.literal("get"),
-  type: StatisticsType.describe("Statistics type: inventory, sales, or orders"),
-  group_by: z.string().optional().describe("Group by dimension, e.g. day, week, month, product, category"),
-  warehouse_id: z.string().optional().describe("Filter by warehouse UUID"),
-  ...DateRangeParams.shape,
+  start_date: z.coerce.number().int().describe("Start date (unix timestamp, required)"),
+  end_date: z.coerce.number().int().describe("End date (unix timestamp, required)"),
+  group_by: z.enum(["date", "status", "source"]).optional().describe("Group results by date, status, or source"),
 });
 
 export const statisticsToolSchema = z.discriminatedUnion("action", [
@@ -19,7 +16,7 @@ export const statisticsToolSchema = z.discriminatedUnion("action", [
 export type StatisticsToolInput = z.infer<typeof statisticsToolSchema>;
 
 export async function handleStatisticsTool(args: StatisticsToolInput, client: PancakeHttpClient) {
-  const { action, type, ...params } = args;
-  const result = await client.get(`statistics/${type}`, params);
+  const { action, ...params } = args;
+  const result = await client.get("orders/statistics", params);
   return result.data;
 }

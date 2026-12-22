@@ -1,3 +1,5 @@
+import { PancakeApiError } from "../shared/error-handler.js";
+
 /**
  * Builds query string parameters from a flat object.
  * Pancake API expects array params as bracket-style repeated keys (`key[]=v1&key[]=v2`).
@@ -35,10 +37,25 @@ export function buildQueryParams(params: Record<string, unknown>): URLSearchPara
 
 /**
  * Encode each segment of a URL path, preserving slashes.
- * Prevents path traversal via user-supplied ID values.
+ * Rejects empty, `.` and `..` segments: `new URL()` normalises dot segments, so
+ * a user-supplied ID like `../orders/521` would otherwise escape its resource path.
  */
+function encodeSegment(segment: string, fullPath: string): string {
+  if (segment === "" || segment === "." || segment === "..") {
+    throw new PancakeApiError(
+      "VALIDATION_ERROR",
+      `Invalid path segment in "${fullPath}": empty, "." and ".." segments are not allowed`,
+      400,
+    );
+  }
+  return encodeURIComponent(segment);
+}
+
 function encodePathSegments(path: string): string {
-  return path.split("/").map(encodeURIComponent).join("/");
+  return path
+    .split("/")
+    .map((segment) => encodeSegment(segment, path))
+    .join("/");
 }
 
 /**
@@ -56,7 +73,7 @@ export function buildRequestUrl(
   const globalPrefixes = ["/partners", "partners", "/address", "address", "/geo", "geo"];
   const needsShopPrefix = !globalPrefixes.some((p) => path.startsWith(p));
   const safePath = encodePathSegments(path.replace(/^\//, ""));
-  const relativePath = needsShopPrefix ? `shops/${encodeURIComponent(shopId)}/${safePath}` : safePath;
+  const relativePath = needsShopPrefix ? `shops/${encodeSegment(shopId, shopId)}/${safePath}` : safePath;
   const baseWithSlash = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
 
   const url = new URL(relativePath, baseWithSlash);

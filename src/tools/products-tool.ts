@@ -1,8 +1,9 @@
 import { z } from "zod";
 import type { PancakeHttpClient } from "../api-client/pancake-http-client.js";
 import { formatPaginatedResult } from "../shared/pagination-helpers.js";
-import { PaginationParams } from "../shared/schemas.js";
+import { PaginationParams, ResourceIdSchema } from "../shared/schemas.js";
 import { project } from "../shared/response-projection.js";
+import { PancakeApiError } from "../shared/error-handler.js";
 import {
   PRODUCT_COMPACT_MASK,
   PRODUCT_VARIATIONS_MASK,
@@ -27,72 +28,111 @@ const ListAction = z.object({
 
 const GetAction = z.object({
   action: z.literal("get"),
-  product_id: z.string().describe("Product UUID"),
+  product_id: ResourceIdSchema.describe("Product UUID"),
   verbosity: VerbositySchema,
 });
+
+const VariationFieldSchema = z.object({
+  name: z.string(),
+  value: z.string(),
+});
+
+// Variation payload per docs §2.3 (product.variations[]). fields + retail_price required.
+const VariationShape = {
+  fields: z.array(VariationFieldSchema).min(1).describe("Variation attributes, e.g. [{name:'Màu',value:'Trắng'}]"),
+  custom_id: z.string().optional().describe("Variation custom ID / SKU"),
+  barcode: z.string().optional(),
+  images: z.array(z.string()).optional().describe("Variation image URLs"),
+  weight: z.coerce.number().optional().describe("Weight in grams"),
+  retail_price: z.coerce.number().describe("Retail price"),
+  price_at_counter: z.coerce.number().optional(),
+  wholesale_price: z.coerce.number().optional(),
+  last_imported_price: z.coerce.number().optional().describe("Last imported (cost) price"),
+  is_hidden: z.boolean().optional(),
+  is_sell_negative_variation: z.boolean().optional().describe("Allow selling below zero stock"),
+};
+const NewVariationSchema = z.object(VariationShape);
+
+// Update variation (docs §2.4): with `id` → update that variation; without `id` → create a new one
+// (then fields + retail_price are required). Variations not sent are kept untouched.
+const UpdateVariationSchema = z
+  .object(VariationShape)
+  .partial()
+  .extend({
+    id: ResourceIdSchema.optional().describe("Existing variation UUID; omit to create a new variation"),
+    is_removed: z.boolean().optional().describe("Set true to remove the variation"),
+  })
+  .refine((v) => v.id !== undefined || (v.fields !== undefined && v.retail_price !== undefined), {
+    message: "A variation without id creates a new one and requires fields + retail_price",
+  });
+
+const ProductAttributeSchema = z.object({
+  name: z.string(),
+  values: z.array(z.string()),
+});
+
+const VariationWarehouseSchema = z.object({
+  variation_custom_id: z.string().optional().describe("Create only: references variations[].custom_id"),
+  variation_id: ResourceIdSchema.optional().describe("Update only: existing variation UUID"),
+  warehouse_id: ResourceIdSchema,
+  remain_quantity: z.coerce.number(),
+  batch_position: z.string().optional(),
+  shelf_position: z.string().optional(),
+});
+
+// Product-level fields shared by create/update (docs §2.3 / §2.4).
+const ProductShape = {
+  custom_id: z.string().optional().describe("Custom product ID / SKU"),
+  type: z.string().optional().describe("Product type (default 'product')"),
+  description: z.string().optional(),
+  note_product: z.string().optional().describe("Internal note"),
+  category_ids: z.array(z.coerce.number().int()).optional(),
+  tags: z.array(z.coerce.number().int()).optional().describe("Tag IDs"),
+  brand_id: ResourceIdSchema.optional().describe("Brand UUID"),
+  supplier_product_ids: z.array(z.coerce.number().int()).optional(),
+  product_links: z.array(z.string()).optional(),
+  is_published: z.boolean().optional(),
+  weight: z.coerce.number().optional().describe("Weight in grams"),
+  warranty_period: z.coerce.number().optional().describe("Warranty months"),
+  lifecycle_days: z.coerce.number().optional(),
+  limit_quantity_to_warn: z.coerce.number().optional(),
+  warning_by_variation: z.boolean().optional(),
+  product_attributes: z.array(ProductAttributeSchema).optional(),
+  variations_warehouses: z.array(VariationWarehouseSchema).optional().describe("Per-warehouse stock"),
+};
 
 const CreateAction = z.object({
   action: z.literal("create"),
   name: z.string().describe("Product name"),
-  custom_id: z.string().optional().describe("Custom product ID / SKU"),
-  category_ids: z.array(z.coerce.number().int()).optional(),
-  brand_id: z.coerce.number().int().optional(),
-  description: z.string().optional(),
-  weight: z.coerce.number().optional().describe("Weight in grams"),
-  retail_price: z.coerce.number().optional().describe("Retail price"),
-  wholesale_price: z.coerce.number().optional().describe("Wholesale price"),
-  last_imported_price: z.coerce.number().optional().describe("Cost price"),
-  images: z.array(z.string()).optional().describe("Image URLs"),
-  variations: z.array(z.object({
-    keyword: z.string().describe("Variation keyword/name"),
-    custom_id: z.string().optional(),
-    retail_price: z.coerce.number().optional(),
-    wholesale_price: z.coerce.number().optional(),
-    weight: z.coerce.number().optional(),
-    barcode: z.string().optional(),
-    fields: z.array(z.object({
-      name: z.string(),
-      value: z.string(),
-    })).optional().describe("Variation attributes like Color, Size"),
-  })).optional().describe("Product variations"),
+  ...ProductShape,
+  variations: z.array(NewVariationSchema).min(1).describe("Variations (required, ≥1)"),
 });
 
 const UpdateAction = z.object({
   action: z.literal("update"),
-  product_id: z.string().describe("Product UUID to update"),
+  product_id: ResourceIdSchema.describe("Product UUID to update"),
   name: z.string().optional(),
-  custom_id: z.string().optional(),
-  category_ids: z.array(z.coerce.number().int()).optional(),
-  brand_id: z.coerce.number().int().optional(),
-  description: z.string().optional(),
-  retail_price: z.coerce.number().optional(),
-  images: z.array(z.string()).optional(),
+  ...ProductShape,
+  variations: z.array(UpdateVariationSchema).optional().describe(
+    "Variations with id are updated, without id are created; variations not listed are kept.",
+  ),
 });
 
 const DeleteAction = z.object({
   action: z.literal("delete"),
-  product_id: z.string().describe("Product UUID to delete"),
+  product_id: ResourceIdSchema.describe("Product UUID to delete"),
 });
 
 const ListVariationsAction = z.object({
   action: z.literal("list_variations"),
-  product_id: z.string().describe("Product UUID"),
+  product_id: ResourceIdSchema.describe("Product UUID"),
   verbosity: VerbositySchema,
 });
 
 const CreateVariationAction = z.object({
   action: z.literal("create_variation"),
-  product_id: z.string().describe("Product UUID to add variation to"),
-  keyword: z.string().describe("Variation keyword/name"),
-  custom_id: z.string().optional(),
-  retail_price: z.coerce.number().optional(),
-  wholesale_price: z.coerce.number().optional(),
-  weight: z.coerce.number().optional(),
-  barcode: z.string().optional(),
-  fields: z.array(z.object({
-    name: z.string(),
-    value: z.string(),
-  })).optional(),
+  product_id: ResourceIdSchema.describe("Product UUID to add variation to"),
+  ...VariationShape,
 });
 
 export const productsToolSchema = z.discriminatedUnion("action", [
@@ -131,6 +171,15 @@ export async function handleProductsTool(args: ProductsToolInput, client: Pancak
     }
     case "update": {
       const { action, product_id, ...body } = args;
+      // Fields renamed/removed by the docs alignment (e.g. top-level retail_price) are
+      // stripped before this point; refuse an update that would send nothing.
+      if (Object.values(body).every((v) => v === undefined)) {
+        throw new PancakeApiError(
+          "VALIDATION_ERROR",
+          "Nothing to update: pass at least one product field. Prices live on variations[] (retail_price etc.).",
+          400,
+        );
+      }
       const result = await client.put(`products/${product_id}`, { product: body });
       return result.data;
     }
@@ -150,7 +199,9 @@ export async function handleProductsTool(args: ProductsToolInput, client: Pancak
     }
     case "create_variation": {
       const { action, product_id, ...body } = args;
-      const result = await client.post(`products/${product_id}/variations`, { variation: body });
+      // No /variations sub-resource exists. Docs §2.4: a variation without `id` in
+      // PUT products/{id} is created, and variations not sent are kept as-is.
+      const result = await client.put(`products/${product_id}`, { product: { variations: [body] } });
       return result.data;
     }
   }

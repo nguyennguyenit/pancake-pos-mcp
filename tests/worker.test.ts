@@ -1,6 +1,7 @@
 /// <reference types="@cloudflare/vitest-pool-workers/types" />
 import { describe, it, expect } from "vitest";
 import { SELF } from "cloudflare:test";
+import worker from "../src/worker.js";
 
 describe("Worker fetch handler", () => {
   it("returns health check on /health", async () => {
@@ -61,6 +62,38 @@ describe("MCP endpoint auth", () => {
       result?: { serverInfo: { name: string } };
     };
     expect(json.result?.serverInfo.name).toBe("pancake-pos");
+  });
+});
+
+describe("MCP endpoint without MCP_AUTH_TOKEN", () => {
+  const baseEnv = {
+    PANCAKE_POS_API_KEY: "k",
+    PANCAKE_POS_SHOP_ID: "s",
+    PANCAKE_POS_BASE_URL: "https://pos.pages.fm/api/v1",
+  };
+  const mcpReq = () =>
+    new Request("http://localhost/mcp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+      body: "{}",
+    });
+
+  it.each([undefined, "", "   "])("refuses /mcp with 500 when token is %j", async (token) => {
+    const res = await worker.fetch(mcpReq(), { ...baseEnv, MCP_AUTH_TOKEN: token });
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: "MCP_AUTH_TOKEN not configured" });
+  });
+
+  it("keeps /health open without a token", async () => {
+    const res = await worker.fetch(new Request("http://localhost/health"), baseEnv);
+    expect(res.status).toBe(200);
+  });
+
+  it("rejects a wrong Bearer token with 401", async () => {
+    const req = mcpReq();
+    req.headers.set("Authorization", "Bearer wrong");
+    const res = await worker.fetch(req, { ...baseEnv, MCP_AUTH_TOKEN: "right" });
+    expect(res.status).toBe(401);
   });
 });
 

@@ -1,18 +1,19 @@
 import { z } from "zod";
 import type { PancakeHttpClient } from "../api-client/pancake-http-client.js";
 import { formatPaginatedResult } from "../shared/pagination-helpers.js";
-import { PaginationParams } from "../shared/schemas.js";
+import { PaginationParams, ResourceIdSchema } from "../shared/schemas.js";
 
+// docs §7
 const ReturnedItem = z.object({
-  variation_id: z.string(),
-  quantity: z.coerce.number().int().min(1),
-  price: z.coerce.number().optional(),
+  product_id: z.string().describe("Product UUID"),
+  variation_id: z.string().describe("Variation UUID"),
+  returned_quantity: z.coerce.number().int().min(1),
 });
 
 const ExchangeItem = z.object({
-  variation_id: z.string(),
+  product_id: z.string().describe("Product UUID"),
+  variation_id: z.string().describe("Variation UUID"),
   quantity: z.coerce.number().int().min(1),
-  price: z.coerce.number().optional(),
 });
 
 const ListAction = z.object({
@@ -23,7 +24,7 @@ const ListAction = z.object({
 
 const GetAction = z.object({
   action: z.literal("get"),
-  return_id: z.string().describe("Return ID"),
+  return_id: ResourceIdSchema.describe("Return ID"),
 });
 
 const CreateAction = z.object({
@@ -40,14 +41,14 @@ const CreateAction = z.object({
 
 const UpdateAction = z.object({
   action: z.literal("update"),
-  return_id: z.string().describe("Return ID to update"),
+  return_id: ResourceIdSchema.describe("Return ID to update"),
   status: z.coerce.number().int().optional(),
   note: z.string().optional(),
 });
 
 const DeleteAction = z.object({
   action: z.literal("delete"),
-  return_id: z.string().describe("Return ID to delete"),
+  return_id: ResourceIdSchema.describe("Return ID to delete"),
 });
 
 export const returnsToolSchema = z.discriminatedUnion("action", [

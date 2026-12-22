@@ -22,9 +22,7 @@ import { crmActivitiesToolSchema, handleCrmActivitiesTool } from "./crm-activiti
 import { ecommerceToolSchema, handleEcommerceTool } from "./ecommerce-tool.js";
 import { livestreamToolSchema, handleLivestreamTool } from "./livestream-tool.js";
 import { employeesToolSchema, handleEmployeesTool } from "./employees-tool.js";
-import { webhooksToolSchema, handleWebhooksTool } from "./webhooks-tool.js";
 import { statisticsToolSchema, handleStatisticsTool } from "./statistics-tool.js";
-import { shopInfoToolSchema, handleShopInfoTool } from "./shop-info-tool.js";
 import { addressLookupToolSchema, handleAddressLookupTool } from "./address-lookup-tool.js";
 import { analyticsToolSchema, handleAnalyticsTool } from "./analytics-tool.js";
 
@@ -63,9 +61,11 @@ ANALYTICS PATTERNS (use list with sort+limit+fields, NOT pagination loop):
 - Newest order of customer:
     list({ customer_id, option_sort: "inserted_at_desc", page_size: 1, fields: ["id","total_price","inserted_at"] })
 - Top 10 by item count this month:
-    list({ option_sort: "product_quantity_desc", page_size: 10, fields: ["id","product_quantity","total_price"], startDateTime, endDateTime })
+    list({ option_sort: "product_quantity_desc", page_size: 10, fields: ["id","total_quantity","total_price"], startDateTime, endDateTime })
 
-DELETE — only status=0 (Mới) orders are deletable. order_id defaults to display_id (small per-shop number, e.g. 521 or 'A483'); set id_kind='id' for internal Pancake id. status>=1 → use action='update' with status=... to transition. Other actions (get/update/print/ship) still take internal id.`,
+DELETE — only status=0 (Mới) orders are deletable. id_kind is REQUIRED (no default): 'display_id' = small per-shop number (e.g. 521 or 'A483', resolved to the internal id), 'id' = internal numeric Pancake id. status>=1 → use action='update' with status=... to transition. Other actions (get/update/ship/call_later) take the internal numeric id.
+
+PRINT — Pancake's print endpoint returns a binary PDF, which this server cannot relay; action='print' returns a PRINT_UNSUPPORTED error. Print from the Pancake POS UI.`,
     {
       action: z.enum(["list", "get", "create", "update", "batch_update", "delete", "print", "ship", "call_later"]).describe("Action to perform"),
       order_id: z
@@ -74,12 +74,12 @@ DELETE — only status=0 (Mới) orders are deletable. order_id defaults to disp
         .describe("Order ID (required for get/update/delete/print/ship)"),
       id_kind: z
         .enum(["display_id", "id"])
-        .default("display_id")
-        .describe("delete only — id space of order_id. Defaults to 'display_id' (small per-shop number). Set 'id' for internal Pancake id."),
+        .optional()
+        .describe("REQUIRED for delete (no default) — id space of order_id: 'display_id' (small per-shop number, e.g. 521 or 'A483') or 'id' (internal numeric Pancake id). Ignored by other actions."),
       updates: z
         .array(
           z.object({
-            order_id: z.coerce.number().int(),
+            order_id: z.coerce.number().int().positive(),
             note: z.string().optional(),
             status: z.coerce.number().int().optional(),
             tags: z.array(z.coerce.number().int()).optional(),
@@ -168,14 +168,14 @@ DELETE — only status=0 (Mới) orders are deletable. order_id defaults to disp
         .enum(["compact", "full"])
         .optional()
         .describe(
-          "Response detail level for list/get/create/update. 'compact' (default) returns essential fields only (~85% smaller). 'full' returns raw Pancake response — INCLUDES editor_id/creator_id which equal the api_key UUID; avoid in logged contexts.",
+          "Response detail level for list/get/create/update/batch_update/ship/call_later. 'compact' (default) returns essential fields only (~85% smaller). 'full' returns raw Pancake response — INCLUDES editor_id/creator_id which equal the api_key UUID; avoid in logged contexts.",
         ),
     },
     async (args) => {
       try {
         const parsed = ordersToolSchema.parse(args);
         const result = await handleOrdersTool(parsed, client);
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result ?? null, null, 2) }] };
       } catch (error) {
         return formatToolError(error);
       }
@@ -198,37 +198,69 @@ DELETE — only status=0 (Mới) orders are deletable. order_id defaults to disp
       page_number: z.coerce.number().int().optional(),
       page_size: z.coerce.number().int().optional(),
       name: z.string().optional().describe("Product name (required for create)"),
-      custom_id: z.string().optional().describe("Custom product ID / SKU"),
-      brand_id: z.coerce.number().int().optional().describe("Brand ID (create/update)"),
+      custom_id: z.string().optional().describe("Custom product ID / SKU (create/update/create_variation)"),
       description: z.string().optional(),
-      retail_price: z.coerce.number().optional(),
-      wholesale_price: z.coerce.number().optional().describe("Wholesale price (create / create_variation)"),
-      last_imported_price: z.coerce.number().optional().describe("Cost price (create)"),
-      images: z.array(z.string()).optional(),
-      keyword: z.string().optional().describe("Variation name (required for create_variation)"),
-      barcode: z.string().optional(),
-      weight: z.coerce.number().optional(),
-      variations: z
+      note_product: z.string().optional().describe("Internal product note (create/update)"),
+      tags: z.array(z.coerce.number().int()).optional().describe("Tag IDs (create/update)"),
+      brand_id: z.string().optional().describe("Brand UUID (create/update)"),
+      supplier_product_ids: z.array(z.coerce.number().int()).optional().describe("Supplier product IDs (create/update)"),
+      product_links: z.array(z.string()).optional(),
+      is_published: z.boolean().optional(),
+      warranty_period: z.coerce.number().optional().describe("Warranty months"),
+      lifecycle_days: z.coerce.number().optional(),
+      limit_quantity_to_warn: z.coerce.number().optional(),
+      warning_by_variation: z.boolean().optional(),
+      product_attributes: z
+        .array(z.object({ name: z.string(), values: z.array(z.string()) }))
+        .optional()
+        .describe("Product attributes, e.g. [{name:'Màu', values:['Đen','Trắng']}] (create/update)"),
+      variations_warehouses: z
         .array(
           z.object({
-            keyword: z.string(),
-            custom_id: z.string().optional(),
-            retail_price: z.coerce.number().optional(),
-            wholesale_price: z.coerce.number().optional(),
-            weight: z.coerce.number().optional(),
-            barcode: z.string().optional(),
-            fields: z
-              .array(z.object({ name: z.string(), value: z.string() }))
-              .optional()
-              .describe("Variation attributes like Color, Size"),
+            variation_custom_id: z.string().optional().describe("create: references variations[].custom_id"),
+            variation_id: z.string().optional().describe("update: existing variation UUID"),
+            warehouse_id: z.string(),
+            remain_quantity: z.coerce.number(),
+            batch_position: z.string().optional(),
+            shelf_position: z.string().optional(),
           }),
         )
         .optional()
-        .describe("create: nested variations to create alongside the product"),
+        .describe("Per-warehouse stock (create/update)"),
+      // variation fields — top-level for create_variation; also element shape of variations[]
+      barcode: z.string().optional().describe("create_variation: barcode"),
+      weight: z.coerce.number().optional().describe("Weight in grams (product for create/update; variation for create_variation)"),
+      images: z.array(z.string()).optional().describe("create_variation: image URLs"),
+      retail_price: z.coerce.number().optional().describe("create_variation: retail price (required)"),
+      price_at_counter: z.coerce.number().optional().describe("create_variation: price at counter"),
+      wholesale_price: z.coerce.number().optional().describe("create_variation: wholesale price"),
+      last_imported_price: z.coerce.number().optional().describe("create_variation: last imported (cost) price"),
+      is_hidden: z.boolean().optional().describe("create_variation: hide variation"),
+      is_sell_negative_variation: z.boolean().optional().describe("create_variation: allow selling below zero stock"),
       fields: z
         .array(z.object({ name: z.string(), value: z.string() }))
         .optional()
-        .describe("create_variation: variation attribute fields (name/value pairs)"),
+        .describe("create_variation (required): attribute name/value pairs, e.g. [{name:'Màu',value:'Trắng'}]"),
+      variations: z
+        .array(
+          z.object({
+            id: z.string().optional().describe("update only: existing variation UUID; omit to create a new one"),
+            is_removed: z.boolean().optional().describe("update only: remove the variation"),
+            fields: z.array(z.object({ name: z.string(), value: z.string() })).optional().describe("required unless updating by id"),
+            custom_id: z.string().optional(),
+            barcode: z.string().optional(),
+            images: z.array(z.string()).optional(),
+            weight: z.coerce.number().optional(),
+            retail_price: z.coerce.number().optional().describe("required unless updating by id"),
+            price_at_counter: z.coerce.number().optional(),
+            wholesale_price: z.coerce.number().optional(),
+            last_imported_price: z.coerce.number().optional(),
+            is_hidden: z.boolean().optional(),
+            is_sell_negative_variation: z.boolean().optional(),
+          }),
+        )
+        .optional()
+        .describe("create (required, ≥1): variations of the product. update: variations to update (with id) or add (without id); unlisted ones are kept."),
       verbosity: z
         .enum(["compact", "full"])
         .optional()
@@ -240,7 +272,7 @@ DELETE — only status=0 (Mới) orders are deletable. order_id defaults to disp
       try {
         const parsed = productsToolSchema.parse(args);
         const result = await handleProductsTool(parsed, client);
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result ?? null, null, 2) }] };
       } catch (error) {
         return formatToolError(error);
       }
@@ -249,10 +281,10 @@ DELETE — only status=0 (Mới) orders are deletable. order_id defaults to disp
 
   server.tool(
     "manage_customers",
-    "Manage customers in Pancake POS. Actions: list (search), get (by UUID), create, update, delete, reward_history, add_note.",
+    "Manage customers in Pancake POS. Actions: list (search), get (by UUID), create, update, reward_history, add_note. (No delete: the Pancake API defines no customer-delete endpoint.) update is sent as POST /customers with customer.id (docs §3.3). add_note requires conversation_id + page_id + message (docs §3.5).",
     {
-      action: z.enum(["list", "get", "create", "update", "delete", "reward_history", "add_note"]).describe("Action to perform"),
-      customer_id: z.string().optional().describe("Customer UUID (required for get/update/delete/reward_history; optional for add_note when using conversation_id)"),
+      action: z.enum(["list", "get", "create", "update", "reward_history", "add_note"]).describe("Action to perform"),
+      customer_id: z.string().optional().describe("Customer UUID (required for get/update/reward_history)"),
       search: z.string().optional().describe("Search by name, phone, or email"),
       page_number: z.coerce.number().int().optional(),
       page_size: z.coerce.number().int().optional(),
@@ -268,23 +300,34 @@ DELETE — only status=0 (Mới) orders are deletable. order_id defaults to disp
       shop_customer_addresses: z
         .array(
           z.object({
+            id: z.string().optional().describe("update: existing address UUID"),
             country_code: z.coerce.number().optional(),
-            province_id: z.string(),
-            district_id: z.string(),
+            province_id: z.string().optional().describe("OLD format (needs district_id + commune_id)"),
+            district_id: z.string().optional(),
             commune_id: z.string().optional(),
+            new_province_id: z.string().optional().describe("NEW format (needs new_commune_id)"),
+            new_commune_id: z.string().optional(),
+            new_full_address: z.string().optional(),
             address: z.string(),
             full_name: z.string(),
             phone_number: z.string(),
           }),
         )
         .optional()
-        .describe("create: customer addresses"),
+        .describe("create/update: customer addresses. Each needs a complete OLD (province+district+commune) or NEW (new_province+new_commune) location."),
       message: z.string().optional().describe("Note message (required for add_note)"),
       order_id: z.coerce.number().int().optional().describe("Related order ID for add_note"),
-      conversation_id: z.string().optional().describe("add_note: conversation ID (alternate to customer_id)"),
-      page_id: z.string().optional().describe("add_note: page ID (alternate to customer_id)"),
+      conversation_id: z.string().optional().describe("add_note (required): conversation ID"),
+      page_id: z.string().optional().describe("add_note (required): page ID of the conversation"),
       images: z
-        .array(z.object({ url: z.string(), name: z.string().optional() }))
+        .array(
+          z.object({
+            url: z.string(),
+            name: z.string().optional(),
+            preview_url: z.string().optional(),
+            image_data: z.object({ height: z.coerce.number(), width: z.coerce.number() }).optional(),
+          }),
+        )
         .optional()
         .describe("add_note: image attachments"),
     },
@@ -292,7 +335,7 @@ DELETE — only status=0 (Mới) orders are deletable. order_id defaults to disp
       try {
         const parsed = customersToolSchema.parse(args);
         const result = await handleCustomersTool(parsed, client);
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result ?? null, null, 2) }] };
       } catch (error) {
         return formatToolError(error);
       }
@@ -316,7 +359,7 @@ DELETE — only status=0 (Mới) orders are deletable. order_id defaults to disp
       try {
         const parsed = inventoryToolSchema.parse(args);
         const result = await handleInventoryTool(parsed, client);
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result ?? null, null, 2) }] };
       } catch (error) {
         return formatToolError(error);
       }
@@ -352,7 +395,7 @@ DELETE — only status=0 (Mới) orders are deletable. order_id defaults to disp
       try {
         const parsed = warehousesToolSchema.parse(args);
         const result = await handleWarehousesTool(parsed, client);
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result ?? null, null, 2) }] };
       } catch (error) {
         return formatToolError(error);
       }
@@ -378,7 +421,7 @@ DELETE — only status=0 (Mới) orders are deletable. order_id defaults to disp
       try {
         const parsed = suppliersToolSchema.parse(args);
         const result = await handleSuppliersTool(parsed, client);
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result ?? null, null, 2) }] };
       } catch (error) {
         return formatToolError(error);
       }
@@ -391,24 +434,31 @@ DELETE — only status=0 (Mới) orders are deletable. order_id defaults to disp
     {
       action: z.enum(["list", "get", "create", "update", "delete"]).describe("Action to perform"),
       purchase_id: z.string().optional().describe("Purchase order ID (required for get/update/delete)"),
-      supplier_id: z.string().optional().describe("Supplier ID (required for create; filter for list)"),
+      supplier_products_id: z.coerce.number().int().optional().describe("Supplier ID, int (required for create)"),
+      supplier_id: z.string().optional().describe("Filter list by supplier ID"),
       warehouse_id: z.string().optional().describe("Warehouse UUID (required for create; filter for list)"),
       search: z.string().optional(),
       page_number: z.coerce.number().int().optional(),
       page_size: z.coerce.number().int().optional(),
       startDateTime: z.coerce.number().int().optional(),
       endDateTime: z.coerce.number().int().optional(),
-      items: z.array(z.object({ variation_id: z.string(), quantity: z.coerce.number().int(), price: z.coerce.number().optional() })).optional().describe("Purchase items"),
+      items: z.array(z.object({ variation_id: z.string(), quantity: z.coerce.number().min(0), imported_price: z.coerce.number(), gross_price: z.coerce.number().optional(), discount: z.coerce.number().optional(), note_purchase: z.string().optional(), selling_status: z.enum(["good", "bad"]).optional() })).optional().describe("Purchase items (required for create)"),
       note: z.string().optional(),
       discount: z.coerce.number().optional(),
-      expected_at: z.string().optional(),
-      status: z.coerce.number().int().optional(),
+      status: z.coerce.number().int().optional().describe("Create: 0 not approved, 1 approved (required). Update: status code"),
+      received_at: z.string().optional().describe("Receive datetime, e.g. 2023-09-21T00:00:00 (required for create)"),
+      transport_fee: z.coerce.number().optional(),
+      prepaid_debt: z.coerce.number().optional(),
+      auto_create_debts: z.boolean().optional(),
+      not_create_transaction: z.boolean().optional(),
+      tags: z.array(z.coerce.number().int()).optional(),
+      images: z.array(z.string()).optional(),
     },
     async (args) => {
       try {
         const parsed = purchasesToolSchema.parse(args);
         const result = await handlePurchasesTool(parsed, client);
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result ?? null, null, 2) }] };
       } catch (error) {
         return formatToolError(error);
       }
@@ -421,19 +471,23 @@ DELETE — only status=0 (Mới) orders are deletable. order_id defaults to disp
     {
       action: z.enum(["list", "get", "create", "update", "delete"]).describe("Action to perform"),
       transfer_id: z.string().optional().describe("Transfer ID (required for get/update/delete)"),
-      source_warehouse_id: z.string().optional().describe("Source warehouse UUID (required for create)"),
-      destination_warehouse_id: z.string().optional().describe("Destination warehouse UUID (required for create)"),
+      from_warehouse_id: z.string().optional().describe("Source warehouse UUID (required for create; filter for list)"),
+      to_warehouse_ids: z.array(z.string()).optional().describe("Destination warehouse UUIDs (required for create)"),
+      to_warehouse_id: z.string().optional().describe("Destination warehouse UUID (filter for list)"),
       page_number: z.coerce.number().int().optional(),
       page_size: z.coerce.number().int().optional(),
-      items: z.array(z.object({ variation_id: z.string(), quantity: z.coerce.number().int() })).optional(),
+      items: z.array(z.object({ variation_id: z.string(), quantity: z.coerce.number().int().min(1) })).optional(),
       note: z.string().optional(),
       status: z.coerce.number().int().optional(),
+      shipping_fee: z.coerce.number().optional(),
+      inserted_at: z.string().optional().describe("Transfer datetime, e.g. 2025-03-11T09:24:42 (create)"),
+      images: z.array(z.string()).optional(),
     },
     async (args) => {
       try {
         const parsed = transfersToolSchema.parse(args);
         const result = await handleTransfersTool(parsed, client);
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result ?? null, null, 2) }] };
       } catch (error) {
         return formatToolError(error);
       }
@@ -449,15 +503,18 @@ DELETE — only status=0 (Mới) orders are deletable. order_id defaults to disp
       warehouse_id: z.string().optional().describe("Warehouse UUID (required for create; filter for list)"),
       page_number: z.coerce.number().int().optional(),
       page_size: z.coerce.number().int().optional(),
-      items: z.array(z.object({ variation_id: z.string(), actual_quantity: z.coerce.number().int() })).optional().describe("Items with actual counted quantities"),
+      items: z.array(z.object({ variation_id: z.string(), changed_quantity: z.coerce.number().int().describe("Signed DELTA vs current stock (+/-), NOT the absolute counted quantity") })).optional().describe("Items with signed changed_quantity deltas (required for create)"),
       note: z.string().optional(),
-      status: z.coerce.number().int().optional(),
+      status: z.coerce.number().int().optional().describe("Create: 0 not approved, 1 approved (required). Update: status code"),
+      stocktaking_at: z.string().optional().describe("Stocktaking datetime, e.g. 2023-10-11T10:38:34 (create)"),
+      stocktaking_by: z.enum(["category_ids", "supplier_ids", "brand_ids"]).optional().describe("Filter type (create)"),
+      stocktaking_by_value: z.array(z.string()).optional().describe("Filter values for stocktaking_by (create)"),
     },
     async (args) => {
       try {
         const parsed = stocktakingToolSchema.parse(args);
         const result = await handleStocktakingTool(parsed, client);
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result ?? null, null, 2) }] };
       } catch (error) {
         return formatToolError(error);
       }
@@ -476,20 +533,20 @@ DELETE — only status=0 (Mới) orders are deletable. order_id defaults to disp
       page_number: z.coerce.number().int().optional(),
       page_size: z.coerce.number().int().optional(),
       order_id_to_returned: z.coerce.number().int().optional().describe("Original order ID (required for create)"),
-      returned_items: z.array(z.object({ variation_id: z.string(), quantity: z.coerce.number().int(), price: z.coerce.number().optional() })).optional(),
+      returned_items: z.array(z.object({ product_id: z.string(), variation_id: z.string(), returned_quantity: z.coerce.number().int().min(1) })).optional().describe("Items returned (required for create)"),
       warehouse_id: z.string().optional().describe("Destination warehouse for returned stock"),
       discount: z.coerce.number().optional(),
       returned_fee: z.coerce.number().optional(),
       note: z.string().optional(),
       is_exchange: z.boolean().optional(),
-      exchange_items: z.array(z.object({ variation_id: z.string(), quantity: z.coerce.number().int(), price: z.coerce.number().optional() })).optional(),
+      exchange_items: z.array(z.object({ product_id: z.string(), variation_id: z.string(), quantity: z.coerce.number().int().min(1) })).optional().describe("New items for exchange"),
       status: z.coerce.number().int().optional(),
     },
     async (args) => {
       try {
         const parsed = returnsToolSchema.parse(args);
         const result = await handleReturnsTool(parsed, client);
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result ?? null, null, 2) }] };
       } catch (error) {
         return formatToolError(error);
       }
@@ -506,19 +563,24 @@ DELETE — only status=0 (Mới) orders are deletable. order_id defaults to disp
       page_number: z.coerce.number().int().optional(),
       page_size: z.coerce.number().int().optional(),
       name: z.string().optional().describe("Combo name (required for create)"),
-      discount_amount: z.coerce.number().optional(),
+      custom_id: z.string().optional(),
+      discount_amount: z.coerce.number().optional().describe("Discount amount (when is_use_percent=false)"),
+      discount_by_percent: z.coerce.number().optional().describe("Discount percent (when is_use_percent=true)"),
+      is_use_percent: z.boolean().optional(),
       is_free_shipping: z.boolean().optional(),
-      variations: z.array(z.object({ variation_id: z.string(), quantity: z.coerce.number().int(), discount_amount: z.coerce.number().optional() })).optional(),
-      bonus_products: z.array(z.object({ variation_id: z.string(), quantity: z.coerce.number().int() })).optional(),
-      start_time: z.coerce.number().int().optional(),
-      end_time: z.coerce.number().int().optional(),
-      order_sources: z.array(z.coerce.number().int()).optional(),
+      is_variation: z.boolean().optional(),
+      start_time: z.string().optional().describe("Start datetime, e.g. 2024-06-01T00:00:00"),
+      end_time: z.string().optional().describe("End datetime, e.g. 2024-08-31T23:59:59"),
+      order_types: z.array(z.string()).optional().describe('Applicable order types, e.g. ["all"]'),
+      order_sources: z.array(z.object({ key: z.string(), account: z.string().nullable().optional(), page_id: z.string().nullable().optional() })).optional().describe('Applicable sources, e.g. [{"key":"-1","account":null,"page_id":null}]'),
+      variations: z.array(z.object({ variation_id: z.string(), product_id: z.string() })).optional().describe("Combo products (required for create)"),
+      bonus_products: z.array(z.object({ product_id: z.string(), variation_id: z.string(), quantity: z.coerce.number().int().min(1), discount_each_product: z.coerce.number().optional() })).optional(),
     },
     async (args) => {
       try {
         const parsed = combosToolSchema.parse(args);
         const result = await handleCombosTool(parsed, client);
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result ?? null, null, 2) }] };
       } catch (error) {
         return formatToolError(error);
       }
@@ -547,7 +609,7 @@ DELETE — only status=0 (Mới) orders are deletable. order_id defaults to disp
       try {
         const parsed = promotionsToolSchema.parse(args);
         const result = await handlePromotionsTool(parsed, client);
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result ?? null, null, 2) }] };
       } catch (error) {
         return formatToolError(error);
       }
@@ -563,7 +625,7 @@ DELETE — only status=0 (Mới) orders are deletable. order_id defaults to disp
       search: z.string().optional(),
       page_number: z.coerce.number().int().optional(),
       page_size: z.coerce.number().int().optional(),
-      code: z.string().optional().describe("Unique voucher code (required for create)"),
+      code: z.string().optional().describe("Unique voucher code (required for create; optional on update)"),
       name: z.string().optional(),
       discount_type: z.enum(["percent", "amount"]).optional(),
       discount_value: z.coerce.number().optional(),
@@ -577,7 +639,7 @@ DELETE — only status=0 (Mới) orders are deletable. order_id defaults to disp
       try {
         const parsed = vouchersToolSchema.parse(args);
         const result = await handleVouchersTool(parsed, client);
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result ?? null, null, 2) }] };
       } catch (error) {
         return formatToolError(error);
       }
@@ -607,7 +669,7 @@ DELETE — only status=0 (Mới) orders are deletable. order_id defaults to disp
       try {
         const parsed = crmContactsToolSchema.parse(args);
         const result = await handleCrmContactsTool(parsed, client);
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result ?? null, null, 2) }] };
       } catch (error) {
         return formatToolError(error);
       }
@@ -634,7 +696,7 @@ DELETE — only status=0 (Mới) orders are deletable. order_id defaults to disp
       try {
         const parsed = crmDealsToolSchema.parse(args);
         const result = await handleCrmDealsTool(parsed, client);
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result ?? null, null, 2) }] };
       } catch (error) {
         return formatToolError(error);
       }
@@ -656,13 +718,13 @@ DELETE — only status=0 (Mới) orders are deletable. order_id defaults to disp
       description: z.string().optional(),
       scheduled_at: z.string().optional(),
       duration_minutes: z.coerce.number().int().optional(),
-      is_completed: z.boolean().optional(),
+      is_completed: z.boolean().optional().describe("Completion flag (create/update)"),
     },
     async (args) => {
       try {
         const parsed = crmActivitiesToolSchema.parse(args);
         const result = await handleCrmActivitiesTool(parsed, client);
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result ?? null, null, 2) }] };
       } catch (error) {
         return formatToolError(error);
       }
@@ -675,7 +737,7 @@ DELETE — only status=0 (Mới) orders are deletable. order_id defaults to disp
     {
       action: z.enum(["sync", "list_products"]).describe("Action to perform"),
       channel: z.enum(["shopee", "lazada", "tiktok"]).optional().describe("Ecommerce channel (required for sync)"),
-      shop_channel_id: z.string().optional(),
+      shop_channel_id: z.string().optional().describe("Channel shop ID (sync target; filter for list_products)"),
       search: z.string().optional(),
       page_number: z.coerce.number().int().optional(),
       page_size: z.coerce.number().int().optional(),
@@ -684,7 +746,7 @@ DELETE — only status=0 (Mới) orders are deletable. order_id defaults to disp
       try {
         const parsed = ecommerceToolSchema.parse(args);
         const result = await handleEcommerceTool(parsed, client);
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result ?? null, null, 2) }] };
       } catch (error) {
         return formatToolError(error);
       }
@@ -704,13 +766,13 @@ DELETE — only status=0 (Mới) orders are deletable. order_id defaults to disp
       scheduled_at: z.string().optional(),
       description: z.string().optional(),
       product_ids: z.array(z.string()).optional(),
-      status: z.coerce.number().int().optional(),
+      status: z.coerce.number().int().optional().describe("Livestream status (create/update)"),
     },
     async (args) => {
       try {
         const parsed = livestreamToolSchema.parse(args);
         const result = await handleLivestreamTool(parsed, client);
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result ?? null, null, 2) }] };
       } catch (error) {
         return formatToolError(error);
       }
@@ -733,37 +795,13 @@ DELETE — only status=0 (Mới) orders are deletable. order_id defaults to disp
       email: z.string().optional(),
       role: z.string().optional(),
       warehouse_ids: z.array(z.string()).optional(),
-      is_active: z.boolean().optional(),
+      is_active: z.boolean().optional().describe("Active flag (create/update)"),
     },
     async (args) => {
       try {
         const parsed = employeesToolSchema.parse(args);
         const result = await handleEmployeesTool(parsed, client);
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
-      } catch (error) {
-        return formatToolError(error);
-      }
-    },
-  );
-
-  server.tool(
-    "manage_webhooks",
-    "Manage webhooks for Pancake POS event notifications. Actions: list, get, create, update, delete.",
-    {
-      action: z.enum(["list", "get", "create", "update", "delete"]).describe("Action to perform"),
-      webhook_id: z.string().optional().describe("Webhook ID (required for get/update/delete)"),
-      page_number: z.coerce.number().int().optional(),
-      page_size: z.coerce.number().int().optional(),
-      url: z.string().optional().describe("Webhook URL (required for create)"),
-      events: z.array(z.string()).optional().describe("Event types to subscribe to"),
-      headers: z.record(z.string(), z.string()).optional(),
-      is_active: z.boolean().optional(),
-    },
-    async (args) => {
-      try {
-        const parsed = webhooksToolSchema.parse(args);
-        const result = await handleWebhooksTool(parsed, client);
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result ?? null, null, 2) }] };
       } catch (error) {
         return formatToolError(error);
       }
@@ -772,46 +810,18 @@ DELETE — only status=0 (Mới) orders are deletable. order_id defaults to disp
 
   server.tool(
     "get_statistics",
-    "Get statistics reports from Pancake POS. Action: get with type=inventory|sales|orders. Supports date range and grouping.",
+    "Get order statistics from Pancake POS (GET orders/statistics). start_date and end_date (unix timestamps) are REQUIRED. group_by: date | status | source. Returns summary (total_orders, total_revenue, total_profit, average_order_value) plus by_status/by_date breakdowns.",
     {
       action: z.enum(["get"]).describe("Action to perform"),
-      type: z.enum(["inventory", "sales", "orders"]).describe("Statistics type"),
-      startDateTime: z.coerce.number().int().optional().describe("Start date unix timestamp"),
-      endDateTime: z.coerce.number().int().optional().describe("End date unix timestamp"),
-      group_by: z.string().optional().describe("Group by: day, week, month, product, category"),
-      warehouse_id: z.string().optional(),
+      start_date: z.coerce.number().int().describe("Start date unix timestamp (required)"),
+      end_date: z.coerce.number().int().describe("End date unix timestamp (required)"),
+      group_by: z.enum(["date", "status", "source"]).optional().describe("Group by: date, status, or source"),
     },
     async (args) => {
       try {
         const parsed = statisticsToolSchema.parse(args);
         const result = await handleStatisticsTool(parsed, client);
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
-      } catch (error) {
-        return formatToolError(error);
-      }
-    },
-  );
-
-  server.tool(
-    "get_shop_info",
-    "Get or update Pancake POS shop information. Actions: get (retrieve shop profile), update (update shop details).",
-    {
-      action: z.enum(["get", "update"]).describe("Action to perform"),
-      name: z.string().optional().describe("Shop display name"),
-      phone_number: z.string().optional(),
-      email: z.string().optional(),
-      address: z.string().optional(),
-      province_id: z.string().optional(),
-      district_id: z.string().optional(),
-      commune_id: z.string().optional(),
-      website: z.string().optional(),
-      logo_url: z.string().optional(),
-    },
-    async (args) => {
-      try {
-        const parsed = shopInfoToolSchema.parse(args);
-        const result = await handleShopInfoTool(parsed, client);
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result ?? null, null, 2) }] };
       } catch (error) {
         return formatToolError(error);
       }
@@ -853,7 +863,7 @@ Examples:
       try {
         const parsed = analyticsToolSchema.parse(args);
         const result = await handleAnalyticsTool(parsed, client);
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result ?? null, null, 2) }] };
       } catch (error) {
         return formatToolError(error);
       }
@@ -878,7 +888,7 @@ Examples:
       try {
         const parsed = addressLookupToolSchema.parse(args);
         const result = await handleAddressLookupTool(parsed, client);
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result ?? null, null, 2) }] };
       } catch (error) {
         return formatToolError(error);
       }

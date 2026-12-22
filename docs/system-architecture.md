@@ -1,7 +1,7 @@
 # Pancake POS MCP - System Architecture
 
 **Version:** 0.1.0  
-**Last Updated:** 2026-05-12  
+**Last Updated:** 2026-10-08  
 **Status:** Complete (All 6 phases + display ID resolver implemented and reviewed)
 
 ---
@@ -35,7 +35,7 @@
         │                    │                  │
    ┌────▼────────┐  ┌───────▼─────────┐  ┌────▼────────┐
    │ Tool Registry│  │Resource Registry│  │Error Handler│
-   │  (24 tools)  │  │ (7 resources)   │  │             │
+   │  (22 tools)  │  │ (7 resources)   │  │             │
    └────┬────────┘  └───────┬─────────┘  └─────────────┘
         │                   │
    ┌────▼─────────────────────────────────┐
@@ -71,16 +71,16 @@
                              │  • Orders, Products, Customers   │
                              │  • Warehouses, Suppliers, ...    │
                              │  • CRM, eCommerce, Livestream    │
-                             │  • Analytics, Webhooks, etc.     │
+                             │  • Statistics, Geo, etc.         │
                              └──────────────────────────────────┘
 ```
 
 ---
 
-## 2. Tool Architecture (24 MCP Tools)
+## 2. Tool Architecture (22 MCP Tools)
 
 ### Tool Registration Pattern
-Each of the 24 tools follows this pattern:
+Each of the 22 tools follows this pattern:
 
 ```typescript
 // 1. Zod Schema (discriminated union for runtime validation)
@@ -117,7 +117,7 @@ server.tool(
     try {
       const parsed = ordersToolSchema.parse(args);
       const result = await handleOrdersTool(parsed, client);
-      return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      return { content: [{ type: "text", text: JSON.stringify(result ?? null, null, 2) }] };
     } catch (error) {
       return formatToolError(error);
     }
@@ -125,21 +125,26 @@ server.tool(
 );
 ```
 
-### The 24 Tools Organized by Phase
+### The 22 Tools Organized by Phase
 
 #### Phase 1: Core POS (4 tools)
 1. **manage_orders** (80+ lines)
-   - Actions: list, get, create, update, delete, print, ship, call_later
+   - Actions: list, get, create, update, delete, batch_update, print, ship, call_later
+   - `delete` requires `id_kind` (`display_id` | `id`, no default); `print` always returns `PRINT_UNSUPPORTED` (Pancake serves a binary PDF)
+   - Compact mode: order objects (list/get/create/update/batch_update) use `ORDER_COMPACT_MASK`; `ship`/`call_later` responses are not orders, so compact only strips `editor_id`/`creator_id`
    - Key params: search, status filter, date range, pagination
    - Returns: Order objects with nested items, customer, shipping info
 
 2. **manage_products** (60+ lines)
    - Actions: list, get, create, update, delete, list_variations, create_variation
+   - `create` wraps the body in `product` with required `variations[]`; `create_variation` = `PUT products/{id}` with one id-less variation (no `/variations` sub-resource); `update` with no sendable fields → `VALIDATION_ERROR`
    - Key params: search by name/SKU/barcode, category filter
    - Returns: Product with variants, pricing, images
 
 3. **manage_customers** (50+ lines)
-   - Actions: list, get, create, update, delete, reward_history, add_note
+   - Actions: list, get, create, update, reward_history, add_note (no delete — no documented endpoint)
+   - `update` = `POST customers` with `customer.id` (same endpoint as create). Upsert-by-id is unverified against the live API; a response with a different id raises `UPSERT_CREATED_NEW_RECORD`
+   - Addresses with an existing `id` may omit the location set; new addresses need a complete OLD or NEW set
    - Key params: search by name/phone/email
    - Returns: Customer profile with tags, notes, reward points
 
@@ -159,24 +164,24 @@ server.tool(
 
 7. **manage_purchases** (70+ lines)
    - Actions: list, get, create, update, delete
-   - Purchase orders (stock inbound); links supplier → warehouse
+   - Purchase orders (stock inbound); body wrapped in `purchase` (`supplier_products_id`, `warehouse_id`, `status`, `received_at`, `items[]` with `imported_price`). `status` is 0..1 on create; update accepts any integer status code
 
 8. **manage_transfers** (60+ lines)
    - Actions: list, get, create, update, delete
-   - Warehouse-to-warehouse stock moves
+   - Warehouse-to-warehouse stock moves; body wrapped in `transfer` (`from_warehouse_id`, `to_warehouse_ids[]`, `items[]`)
 
 9. **manage_stocktaking** (60+ lines)
    - Actions: list, get, create, update, delete
-   - Physical inventory count records
+   - Physical inventory count records at `stocktakings`; body wrapped in `stocktaking`; `items[].changed_quantity` is a signed delta vs. current stock, not the counted total. `status` is 0..1 on create; update accepts any integer status code
 
 #### Phase 3: Sales Extensions (4 tools)
 10. **manage_returns** (80+ lines)
     - Actions: list, get, create, update, delete
-    - Order return/exchange handling
+    - Order return/exchange handling; items carry `product_id` + `variation_id` (`returned_quantity` for returned items, `quantity` for exchange items)
 
 11. **manage_combos** (70+ lines)
     - Actions: list, get, create, update, delete
-    - Product bundle deals with discount
+    - Product bundle deals with discount; create and update both `POST combo-products` with body wrapped in `combo_product` (update puts the combo id inside the wrapper). Upsert-by-id is unverified; a different response id raises `UPSERT_CREATED_NEW_RECORD`
 
 12. **manage_promotions** (60+ lines)
     - Actions: list, get, create, update, delete
@@ -207,28 +212,20 @@ server.tool(
     - Actions: list, get, create, update, delete
     - Live selling sessions
 
-#### Phase 5: Operations (5 tools)
+#### Phase 5: Operations (4 tools)
 19. **manage_employees** (60+ lines)
     - Actions: list, get, create, update, delete
     - Staff management with roles and warehouse assignments
 
-20. **manage_webhooks** (50+ lines)
-    - Actions: list, get, create, update, delete
-    - Event subscription management
-
-21. **get_statistics** (40+ lines)
+20. **get_statistics** (40+ lines)
     - Actions: get (read-only aggregation)
-    - Types: inventory, sales, orders analytics by time/product/category
+    - `GET orders/statistics` with required `start_date`/`end_date` (unix timestamps); optional `group_by`: date | status | source
 
-22. **get_shop_info** (50+ lines)
-    - Actions: get, update
-    - Shop profile and settings
-
-23. **lookup_address** (50+ lines)
+21. **lookup_address** (50+ lines)
     - Actions: provinces, districts, communes
     - Vietnamese administrative hierarchy lookup
 
-24. **analytics** (50+ lines)
+22. **analytics** (50+ lines)
     - Actions: top_orders, revenue_summary
     - Analytics wrapper leveraging server-side aggregations + sort options for efficient single-call top-N queries and revenue breakdowns
 
@@ -266,9 +263,9 @@ server.tool(
     └────┬────────────────────┘
          │
     ┌────▼────────────────────┐
-    │  Response >= 500?        │
-    │  Retry with backoff?     │
-    │  (1s, 2s, 4s)            │
+    │  GET: 5xx/429/network?   │
+    │  POST/PUT/DELETE: 429?   │
+    │  Retry (1s, 2s, 4s)      │
     └────────────────────────┘
 ```
 
@@ -282,7 +279,7 @@ Request Input:
 
 URL Construction (Request Builder):
   1. Base: https://pos.pages.fm/api/v1
-  2. Path segment encoding: /shops/{encoded_shopId}/orders
+  2. Path segment encoding: /shops/{encoded_shopId}/orders (empty/./.. segments rejected → VALIDATION_ERROR)
   3. Auth injection: ?api_key=X
   4. Query params (bracket-style arrays): &search=12345&page=1&page_size=30&filter_status[]=1&filter_status[]=2
      (Arrays serialized as key[]=v1&key[]=v2, NOT key=["v1","v2"])
@@ -331,8 +328,10 @@ Result Returned (via tool handler)
 
 ### Exponential Backoff on Server Error
 
+Only GET is retried on 5xx, network error, or timeout. POST/PUT/DELETE are retried only on 429 (rejected unprocessed); a network error on a mutation is never resent because the server may already have applied it. The discarded response body is cancelled before each retry. Owner: `executeWithRetry` in `src/api-client/pancake-http-client.ts`.
+
 ```
-Fetch returns 500/502/503/504 (attempt 1 of 3):
+GET returns 500/502/503/504 (attempt 1 of 3):
   ↓
   Log error, calculate backoff: 1000ms * 2^0 = 1000ms
   Wait 1000ms, then retry
@@ -358,13 +357,19 @@ For complex operations, tools throw `PancakeApiError` with semantic codes instea
 **Orders Delete — Display ID Resolver Codes:**
 | Code | HTTP | Meaning | Action |
 |------|------|---------|--------|
-| `LIKELY_INTERNAL_ID` | 400 | Input >1M looks like internal id, not display_id | Retry with `id_kind="id"` |
+| `LIKELY_INTERNAL_ID` | 400 | Input >1M with `id_kind="display_id"` looks like internal id | Retry with `id_kind="id"` |
 | `NOT_FOUND_DISPLAY_ID` | 404 | No match among status=0 orders | Verify order exists and is draft; use internal id if known |
-| `AMBIGUOUS_DISPLAY_ID` | 409 | Multiple orders match the display_id | Disambiguate using internal id (provided in error message) |
+| `AMBIGUOUS_DISPLAY_ID` | 409 | More than one row matches (including a `system_id` hit and a `display_id` hit in different rows) | Disambiguate using internal id (provided in error message) |
 | `NOT_DRAFT` | 409 | Order status ≠ 0 (only draft orders deletable) | Use `action="update"` to transition order status first |
 | `STATUS_UNKNOWN` | 500 | Pre-check GET succeeded but status field missing | Upstream API inconsistency; retry or contact support |
 | `ORDER_NOT_FOUND` | 404 | Pre-check GET returned 404 (order removed upstream) | Order no longer exists; may have been deleted concurrently |
 | `ORDER_GONE` | 404 | Status verified but DELETE returned 404 | Order transitioned or deleted between pre-check and delete (race condition) |
+
+`id_kind` is required on delete (no default) so the caller must state which id space `order_id` is in. The resolver matches a row when either `system_id` or `display_id` equals the input; matches in different rows are reported as `AMBIGUOUS_DISPLAY_ID`, never auto-picked.
+
+**Other codes:** `PRINT_UNSUPPORTED` (501) — `print` cannot return Pancake's binary PDF; `STATUS_UNKNOWN` (500) is also raised by `update` when replacing `items` and the order's status cannot be read; `UPSERT_CREATED_NEW_RECORD` (502) — customer/combo update returned a different id than requested (`src/shared/upsert-guard.ts`).
+
+**Response parser:** an HTTP 200 body with `success:false` maps to `PancakeApiError` using nested `error.{code,message}` or flat `error_code`/`message`; error text from the API is truncated to 500 chars.
 
 Tool handlers wrap these errors via `formatToolError()` → MCP error response with code + message.
 
@@ -407,7 +412,7 @@ Each resource is exposed as a read-only MCP Resource (no write).
 │  7. shipping-partners (DYNAMIC)               │
 │     pancake://reference/shipping-partners     │
 │     Fetched from API on request (1st time)    │
-│     Then cached                               │
+│     Cached on success; errors propagate       │
 │                                                │
 └────────────────────────────────────────────────┘
 ```
@@ -450,7 +455,7 @@ Each resource is exposed as a read-only MCP Resource (no write).
     │  1. Rate limiter check               │
     │  2. Request builder: URL + auth      │
     │  3. Fetch with 30s timeout           │
-    │  4. Retry if 5xx (backoff)           │
+    │  4. Retry: GET 5xx/429, mutation 429 │
     │  5. Parse response                   │
     └──────────────┬───────────────────────┘
                    │
@@ -548,8 +553,8 @@ Each resource is exposed as a read-only MCP Resource (no write).
 | 401 | Unauthorized | No (auth failed) |
 | 403 | Forbidden | No (permission denied) |
 | 404 | Not Found | No (resource missing) |
-| 429 | Rate Limited | Yes (backoff + retry) |
-| 500+ | Server Error | Yes (exponential backoff) |
+| 429 | Rate Limited | Yes (backoff + retry, all methods) |
+| 500+ | Server Error | GET only (exponential backoff); POST/PUT/DELETE not retried |
 
 ---
 
@@ -571,12 +576,12 @@ Each resource is exposed as a read-only MCP Resource (no write).
 ```
 ┌─────────────────────────────────┐
 │   MCP Server (HTTP)              │
-│   POST /api/messages             │ ◄─── Multiple clients
-│   Streamable JSON responses      │     or network access
+│   POST /mcp (Bearer auth)        │ ◄─── Multiple clients
+│   GET /health (open)             │     or network access
 └─────────────────────────────────┘
 ```
 
-**Use case:** Cloud deployment, multi-tenant, API gateways
+**Use case:** Cloud deployment, multi-tenant, API gateways. `MCP_AUTH_TOKEN` is required: `--http` exits at startup without it (Workers: `/mcp` returns 500). Token check is `verifyBearerToken` in `src/shared/auth.ts`.
 
 ---
 
@@ -590,18 +595,18 @@ User provides at startup:
   PANCAKE_POS_SHOP_ID        = "<shop-uuid>"
 
 Request Builder injects:
-  Every URL gets: ?shop_id={shopId}&access_token={apiKey}
+  Every URL gets: ?api_key={apiKey} (shop-scoped paths: /shops/{shopId}/...)
 
 Example:
-  https://pos.pages.fm/api/v1/shops/{shopId}/orders
-  ?shop_id=abc123&access_token=xyz789
+  https://pos.pages.fm/api/v1/shops/{shopId}/orders?api_key=xyz789
 ```
 
 ### Known Security Patterns
-✓ Path segment encoding in URL construction  
+✓ Path segment encoding in URL construction; empty/`.`/`..` segments rejected (`VALIDATION_ERROR`)  
+✓ Path ids validated by `ResourceIdSchema` (letters, digits, `_`, `-`) in tool schemas  
 ✓ API key never logged (redactUrl helper)  
 ✓ 30s fetch timeout (prevents hanging connections)  
-⚠️ TODO: Path traversal defense (encode segments in request-builder)  
+✓ HTTP/Workers transport requires Bearer token (timing-safe compare)  
 
 ---
 

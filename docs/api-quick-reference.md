@@ -33,8 +33,8 @@
 ```
 /orders                          [GET/POST]
 /orders/{id}                     [GET/PUT/DELETE]
-/orders/{id}/print               [POST]
-/orders/{id}/shipping            [POST]
+/orders/{id}/print               [GET → binary PDF; MCP returns PRINT_UNSUPPORTED]
+/orders/{id}/send-to-partner     [POST]
 /order-returns                   [GET/POST/PUT/DELETE]
 /order-exchanges                 [GET/POST/PUT/DELETE]
 ```
@@ -43,25 +43,25 @@
 ```
 /products                        [GET/POST]
 /products/{id}                   [GET/PUT/DELETE]
-/products/{id}/variations        [GET/POST]
+/products/variations             [GET]   (new variation: PUT /products/{id} with an id-less variation)
 /products/import                 [POST - multipart]
 /products/export                 [GET]
-/combos                          [GET/POST/PUT/DELETE]
+/combo-products                  [GET/POST]  (update = POST with id inside `combo_product`)
 ```
 
 ### Customers
 ```
-/customers                       [GET/POST]
-/customers/{id}                  [GET/PUT/DELETE]
-/customers/{id}/reward-points    [GET/POST]
-/customers/{id}/notes            [GET/POST]
+/customers                       [GET/POST]  (POST creates; with `customer.id` it should update — unverified, MCP guards with UPSERT_CREATED_NEW_RECORD)
+/customers/{id}                  [GET]       (no documented delete)
+/customers/{id}/reward-point-history [GET]
+/customer-notes                  [POST]      (conversation_id + page_id)
 ```
 
 ### Inventory
 ```
 /warehouses                      [GET/POST/PUT/DELETE]
 /warehouse-transfers             [GET/POST/PUT/DELETE]
-/stocktaking                     [GET/POST/PUT/DELETE]
+/stocktakings                    [GET/POST/PUT/DELETE]
 /inventory/reports               [GET]
 ```
 
@@ -103,8 +103,6 @@
 
 ### Admin
 ```
-/shop                            [GET]
-/shop/update                     [POST]
 /geo/provinces                   [GET]
 /geo/districts/{id}              [GET]
 /geo/communes/{id}               [GET]
@@ -113,15 +111,11 @@
 
 ### Analytics
 ```
-/statistics/inventory            [GET]
-/statistics/sales                [GET]
-/statistics/orders               [GET]
+/orders/statistics               [GET]  start_date, end_date (unix, required); group_by=date|status|source
 ```
 
 ### Integration
-```
-/webhooks                        [GET/POST/PUT/DELETE]
-```
+Webhooks are configured in the POS UI (Cấu hình → Cấu hình ứng dụng); no webhook API endpoint is documented.
 
 ---
 
@@ -182,24 +176,15 @@
 - `4xx` — Client error (bad request, not found, etc.)
 - `5xx` — Server error
 
-⚠ Specific error response format not documented
-
-**Action:** Test error scenarios to document response structure.
+✓ HTTP 200 with `success:false` carries either nested `error: {code, message}` or flat `error_code` / `message` (both handled by `response-parser.ts`)
 
 ---
 
 ## Webhooks
 
-✓ **CRUD Available**
-```
-GET    /webhooks              List registered webhooks
-POST   /webhooks              Register endpoint
-GET    /webhooks/{id}         Get details
-PUT    /webhooks/{id}         Update (events, URL)
-DELETE /webhooks/{id}         Delete
-```
+⚠️ **UI configuration only** — set the Webhook URL in the POS dashboard; no CRUD endpoint is documented, so the MCP server exposes no webhook tool.
 
-❓ **Event types not documented** (e.g., `order.created`, `product.updated`)
+✓ **Event types documented** in `docs/poscake-api-docs.md` (*Các sự kiện Webhook*) and exposed via the `webhook-events` resource.
 
 ---
 
@@ -244,8 +229,8 @@ All files in: `./docs/`
 
 ---
 
-**Last Updated:** 2026-05-12  
-**Status:** Implementation Complete (24 tools, 7 resources)  
+**Last Updated:** 2026-10-08  
+**Status:** Implementation Complete (22 tools, 7 resources)  
 **Confidence:** HIGH (verified against production)
 
-Next: Request full authentication documentation and webhook event catalog.
+Next: Request full authentication documentation.
